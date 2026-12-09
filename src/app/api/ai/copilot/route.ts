@@ -28,13 +28,13 @@ const CopilotRequestSchema = z.object({
 
 const GEOLOGY_GLOSSARY: Record<string, string> = {
   "Awan Panas Guguran":
-    "Aliran campuran gas panas, abu, dan bongkahan batu bersuhu ratusan derajat Celsius yang meluncur cepat menuruni lembah sungai gunung api (sering disebut wedhus gembel).",
+    "Aliran campuran gas panas, abu, dan bongkahan batu bersuhu ratusan derajat Celsius yang meluncur cepat menuruni lembah sungai gunung api.",
   "Tremor Harmonik":
     "Getaran gempa gunung api yang terekam menerus dengan frekuensi seragam, menandakan pergerakan fluida magma atau gas di dalam saluran kawah.",
   "Gempa Fase Banyak (Hybrid)":
     "Gempa vulkanik dangkal yang mencerminkan pertumbuhan kubah lava atau dorongan magma baru mendekati permukaan kawah.",
   "Guguran Lava Pijar":
-    "Runtuhan batuan lava panas membara dari ujung kubah atau lidah lava yang menggelinding mengikuti alur sungai hulu.",
+    "Runtuhan batuan lava panas membara dari ujung kubah lava yang menggelinding mengikuti alur sungai hulu.",
   "Banjir Lahar Hujan":
     "Aliran lumpur pekat bercampur batu dan pasir sisa letusan gunung api yang terbawa air hujan deras melalui sungai berhulu di puncak.",
   "Radius Sektoral":
@@ -42,7 +42,7 @@ const GEOLOGY_GLOSSARY: Record<string, string> = {
   "Lontaran Batu Pijar":
     "Material batuan panas yang terlontar dari kawah saat terjadi letusan eksplosif dan berbahaya di sekitar puncak.",
   "Aliran Lahar":
-    "Campuran rombakan material vulkanik dan air yang mengalir deras seperti adukan beton basah di sepanjang alur sungai.",
+    "Campuran rombakan material vulkanik dan air yang mengalir deras di sepanjang alur sungai.",
   "Gempa Hembusan":
     "Getaran kecil di kawah saat gunung api melepaskan tekanan uap air dan gas vulkanik ke udara.",
   "Gas Solfatara":
@@ -50,9 +50,9 @@ const GEOLOGY_GLOSSARY: Record<string, string> = {
   "Gempa Vulkanik Dalam":
     "Getaran akibat retakan batuan di kedalaman bawah tubuh gunung api ketika tekanan magma meningkat.",
   "Gempa Kerak Dangkal":
-    "Gempa bumi dengan pusat kedalaman kurang dari 30 km di darat, sehingga guncangannya terasa kuat di permukaan meski magnitudonya menengah.",
+    "Gempa bumi dengan pusat kedalaman kurang dari 30 km di darat sehingga guncangannya terasa kuat di permukaan meski magnitudonya menengah.",
   "Skala MMI":
-    "Ukuran kekuatan guncangan gempa berdasarkan apa yang dirasakan warga dan dampak pada bangunan (misal III-IV MMI terasa di dalam rumah seperti truk berat lewat).",
+    "Ukuran kekuatan guncangan gempa berdasarkan apa yang dirasakan warga dan dampaknya pada bangunan.",
   "Sesar Aktif":
     "Patahan batuan di kerak bumi yang masih bergerak dan dapat memicu gempa darat.",
   "Zona Subduksi":
@@ -70,7 +70,7 @@ const GEOLOGY_GLOSSARY: Record<string, string> = {
 };
 
 const GUARDRAIL_NOTE =
-  "Batasan Kepatuhan PVMBG: Asisten Edukasi GEOCARE tidak memprediksi waktu letusan, tidak menaksir magnitudo gempa berikutnya, dan tidak mengubah status resmi MAGMA Indonesia (PVMBG).";
+  "Asisten Edukasi GEOCARE tidak memprediksi waktu letusan, tidak menaksir magnitudo gempa berikutnya, dan tidak mengubah status resmi MAGMA Indonesia (PVMBG).";
 
 function buildGlossaryForHazard(hazard: GeologicalHazard): GlossaryEntry[] {
   return hazard.technicalTerms.map((term) => ({
@@ -137,11 +137,73 @@ function buildChecklistForHazard(hazard: GeologicalHazard) {
   ];
 }
 
+function composeSpecificReply(
+  targetHazard: GeologicalHazard,
+  plainDigest: string,
+  distanceKm: number | null,
+  customQuestion?: string
+): string {
+  if (!customQuestion) {
+    return plainDigest;
+  }
+
+  const title = getHazardTitle(targetHazard);
+  const radiusKm = getHazardRadiusKm(targetHazard);
+  const qLower = customQuestion.toLowerCase();
+
+  if (
+    qLower.includes("kapan meletus") ||
+    qLower.includes("prediksi") ||
+    qLower.includes("naik level") ||
+    qLower.includes("turun level") ||
+    qLower.includes("gempa berikutnya")
+  ) {
+    return `Sesuai aturan keselamatan resmi PVMBG, GEOCARE tidak dapat memprediksi kapan letusan, perubahan level, atau gempa berikutnya akan terjadi. Penetapan status resmi ${title} sepenuhnya merupakan kewenangan PVMBG - Badan Geologi. Saat ini ikuti batas aman radius ${radiusKm} km yang berlaku.`;
+  }
+
+  if (qLower.includes("evakuasi") || qLower.includes("langkah")) {
+    const distanceNote =
+      distanceKm !== null
+        ? `Posisi Anda tercatat ${distanceKm} km dari pusat ${title} (radius bahaya resmi ${radiusKm} km). `
+        : "";
+    return `${distanceNote}Langkah prioritas untuk ${title}: ${targetHazard.officialRecommendations.join(" ")} Ikuti rambu jalur evakuasi desa menuju titik kumpul BPBD terdekat.`;
+  }
+
+  if (qLower.includes("tas siaga") || qLower.includes("72 jam")) {
+    const items = buildChecklistForHazard(targetHazard)
+      .map((item) => item.label)
+      .join("; ");
+    return `Untuk menghadapi potensi dampak ${title}, siapkan Tas Siaga 72 Jam berisi: ${items}. Anda juga dapat mencentang daftar perlengkapan interaktif pada laci "Checklist Tas Siaga 72 Jam" di bawah percakapan ini.`;
+  }
+
+  if (qLower.includes("arti status") || qLower.includes("level")) {
+    if (targetHazard.kind === "volcano") {
+      const levelMeanings: Record<number, string> = {
+        4: "Level IV (Awas) adalah tingkat tertinggi pada skala gunung api Indonesia: erupsi utama sedang berlangsung atau berpotensi mengancam permukiman sekitar sehingga radius larangan wajib dikosongkan penuh.",
+        3: "Level III (Siaga) menandakan peningkatan aktivitas vulkanik yang nyata (guguran lava atau awan panas) sehingga warga dilarang masuk ke radius maupun sektor sungai yang ditetapkan PVMBG.",
+        2: "Level II (Waspada) berarti aktivitas kawah dan kegempaan berada di atas kondisi normal; masyarakat tetap dapat beraktivitas di luar batas radius kawah sambil mewaspadai alur sungai berhulu di puncak.",
+        1: "Level I (Normal) menandakan aktivitas dasar gunung api stabil tanpa tanda peningkatan magma permukaan, namun pengunjung tetap dilarang mendekati bibir kawah beracun.",
+      };
+      return `${targetHazard.name} berstatus resmi ${targetHazard.statusLabel}. ${levelMeanings[targetHazard.level]} Pos pemantau rujukan: ${targetHazard.observerPost}.`;
+    }
+    return plainDigest;
+  }
+
+  if (qLower.includes("abu") || qLower.includes("masker") || qLower.includes("lahar") || qLower.includes("sungai")) {
+    return `Panduan perlindungan abu vulkanik dan lahar di sekitar ${title}: gunakan masker N95 atau kain lembap berlapis serta kacamata pelindung tertutup saat berada di luar rumah, tutup ventilasi rumah maupun sumur terbuka, dan jauhi bantaran sungai yang berhulu di puncak minimal 500 meter ketika puncak terlihat mendung atau hujan.`;
+  }
+
+  return `${plainDigest} Rekomendasi utama PVMBG saat ini: ${targetHazard.officialRecommendations[0]}`;
+}
+
 function buildRuleBasedGuidance(
   targetHazard: GeologicalHazard,
   distanceKm: number | null,
   customQuestion?: string
-): Omit<CopilotGuidanceResponse, "engineMode" | "generatedAt"> {
+): Omit<
+  CopilotGuidanceResponse,
+  "aiConfigured" | "engineMode" | "engineBadgeLabel" | "generatedAt"
+> {
   const title = getHazardTitle(targetHazard);
   const badge = getHazardStatusBadgeText(targetHazard);
   const radiusKm = getHazardRadiusKm(targetHazard);
@@ -149,64 +211,50 @@ function buildRuleBasedGuidance(
   let distanceContext: string | null = null;
   if (distanceKm !== null) {
     if (distanceKm <= radiusKm) {
-      distanceContext = `Lokasi terpilih berjarak ${distanceKm} km dari pusat ${title}, berada DI DALAM radius bahaya resmi (${radiusKm} km). Prioritaskan keluar dari zona larangan sesuai arahan pos pengamatan.`;
+      distanceContext = `Posisi Anda ${distanceKm} km dari ${title} (di dalam radius bahaya ${radiusKm} km).`;
     } else if (distanceKm <= radiusKm * 2) {
-      distanceContext = `Lokasi terpilih berjarak ${distanceKm} km dari pusat ${title}, berada di zona penyangga di luar radius inti (${radiusKm} km). Siapkan tas siaga dan pantau jalur sungai maupun arah angin.`;
+      distanceContext = `Posisi Anda ${distanceKm} km dari ${title} (zona penyangga di luar radius inti ${radiusKm} km).`;
     } else {
-      distanceContext = `Lokasi terpilih berjarak ${distanceKm} km dari pusat ${title}, berada di luar radius bahaya resmi (${radiusKm} km).`;
+      distanceContext = `Posisi Anda ${distanceKm} km dari ${title} (aman di luar radius bahaya ${radiusKm} km).`;
     }
   }
 
   let plainDigest = "";
   if (targetHazard.kind === "volcano") {
-    plainDigest = `${targetHazard.name} saat ini berstatus resmi ${targetHazard.statusLabel} berdasarkan pemantauan ${targetHazard.observerPost}. Artinya bagi warga: aktivitas kawah dan kegempaan masih aktif sehingga area dalam radius ${targetHazard.exclusionRadiusKm} km${targetHazard.sectoralWarning ? ` serta ${targetHazard.sectoralWarning}` : ""} wajib dikosongkan dari aktivitas warga maupun wisata.`;
+    plainDigest = `${targetHazard.name} berstatus resmi ${targetHazard.statusLabel} berdasarkan pantauan ${targetHazard.observerPost}. Area dalam radius ${targetHazard.exclusionRadiusKm} km${targetHazard.sectoralWarning ? ` serta ${targetHazard.sectoralWarning}` : ""} wajib bebas dari aktivitas warga maupun wisata.`;
   } else if (targetHazard.kind === "earthquake") {
-    plainDigest = `Telah tercatat ${targetHazard.title} bermagnitudo M ${targetHazard.magnitude.toFixed(1)} pada kedalaman ${targetHazard.depthKm} km (${targetHazard.feltScaleMMI}). Status potensi tsunami resmi: ${targetHazard.tsunamiPotential === "TIDAK_BERPOTENSI" ? "Tidak berpotensi tsunami" : "Waspada tsunami"}. Fokus utama warga adalah memeriksa keretakan struktur bangunan dan mewaspadai gempa susulan.`;
+    plainDigest = `${targetHazard.title} tercatat bermagnitudo M ${targetHazard.magnitude.toFixed(1)} pada kedalaman ${targetHazard.depthKm} km (${targetHazard.feltScaleMMI}). Status tsunami resmi: ${targetHazard.tsunamiPotential === "TIDAK_BERPOTENSI" ? "Tidak berpotensi tsunami" : "Waspada tsunami"}. Periksa keutuhan struktur bangunan sebelum masuk kembali.`;
   } else if (targetHazard.kind === "landslide") {
-    plainDigest = `${targetHazard.title} memiliki tingkat kerentanan gerakan tanah ${targetHazard.susceptibilityLevel}. Tanah pelapukan vulkanik pada lereng curam mudah jenuh saat ${targetHazard.rainfallTrigger.toLowerCase()}, sehingga warga di bawah maupun di bibir tebing wajib mengamati munculnya retakan tanah atau rembesan air keruh.`;
+    plainDigest = `${targetHazard.title} berada pada tingkat kerentanan gerakan tanah ${targetHazard.susceptibilityLevel}, dipicu oleh ${targetHazard.rainfallTrigger.toLowerCase()}. Pantau tanda retakan tanah atau rembesan air keruh di lereng.`;
   } else {
-    plainDigest = `${targetHazard.title} berada pada status ${targetHazard.advisoryLevel} untuk kawasan ${targetHazard.coastalZones.join(", ")}. Pastikan keluarga mengenali rute evakuasi menuju tempat tinggi terdekat.`;
+    plainDigest = `${targetHazard.title} berstatus ${targetHazard.advisoryLevel} untuk pesisir ${targetHazard.coastalZones.join(", ")}. Kenali jalur evakuasi menuju titik tinggi terdekat.`;
   }
 
-  if (customQuestion) {
-    const qLower = customQuestion.toLowerCase();
-    if (
-      qLower.includes("kapan meletus") ||
-      qLower.includes("prediksi") ||
-      qLower.includes("naik level") ||
-      qLower.includes("turun level")
-    ) {
-      plainDigest +=
-        " Catatan atas pertanyaan Anda: sistem ini tidak dapat memprediksi kapan letusan atau perubahan level terjadi. Penetapan perubahan status hanya diterbitkan secara resmi oleh PVMBG - Badan Geologi.";
-    } else if (qLower.includes("abu") || qLower.includes("masker")) {
-      plainDigest +=
-        " Untuk perlindungan hujan abu: tutup ventilasi rumah dengan kain lembap, gunakan masker N95 serta kacamata tertutup saat keluar ruangan, dan bersihkan atap secara bertahap agar tidak runtuh karena beban abu basah.";
-    } else if (qLower.includes("lahar") || qLower.includes("sungai")) {
-      plainDigest +=
-        " Untuk kewaspadaan lahar hujan: jauhi bantaran sungai yang berhulu di gunung api minimal 500 meter saat mendung atau hujan di area puncak, meskipun di hilir cuaca terlihat cerah.";
-    }
-  }
-
-  const evacuationSteps = [
-    ...targetHazard.officialRecommendations,
-    "Simpan nomor darurat BPBD setempat serta ikuti arahan petugas resmi di lapangan.",
-  ];
+  const assistantReply = composeSpecificReply(
+    targetHazard,
+    plainDigest,
+    distanceKm,
+    customQuestion
+  );
 
   return {
     hazardId: targetHazard.id,
-    officialStatusSummary: `${title} - ${badge}`,
+    officialStatusSummary: `${title} (${badge})`,
     distanceContext,
     plainLanguageDigest: plainDigest,
+    assistantReply,
     glossary: buildGlossaryForHazard(targetHazard),
-    evacuationSteps,
+    evacuationSteps: [
+      ...targetHazard.officialRecommendations,
+      "Simpan kontak darurat BPBD setempat dan ikuti arahan petugas resmi di lapangan.",
+    ],
     goBagChecklist: buildChecklistForHazard(targetHazard),
     guardrailNote: GUARDRAIL_NOTE,
   };
 }
 
-// Optional live LLM enrichment constrained strictly to plain-language education without changing official status.
-async function enrichDigestWithAiProvider(
-  baseDigest: string,
+async function enrichReplyWithAiProvider(
+  baseReply: string,
   officialStatusSummary: string,
   recommendations: string[],
   customQuestion?: string
@@ -224,16 +272,16 @@ async function enrichDigestWithAiProvider(
     "ATURAN MUTLAK ANTI-DISKUALIFIKASI:",
     "1. DILARANG memprediksi waktu letusan, gempa berikutnya, atau mengubah/menafsirkan ulang level status gunung api.",
     "2. Gunakan hanya status resmi dan rekomendasi resmi yang diberikan.",
-    "3. Jelaskan dalam Bahasa Indonesia yang jernih, tenang, singkat (maksimal 3 kalimat), tanpa tanda em-dash dan tanpa klaim berlebihan.",
+    "3. Jawab dalam Bahasa Indonesia yang jernih, tenang, singkat (maksimal 3 kalimat), tanpa karakter em-dash dan tanpa klaim berlebihan.",
   ].join("\n");
 
   const userPrompt = [
     `Status Resmi: ${officialStatusSummary}`,
-    `Konteks Dasar: ${baseDigest}`,
+    `Konteks Dasar: ${baseReply}`,
     `Rekomendasi Resmi PVMBG: ${recommendations.join(" | ")}`,
     customQuestion
       ? `Pertanyaan Warga: ${customQuestion}`
-      : "Buat ringkasan edukasi mitigasi singkat yang mudah dipahami warga awam.",
+      : "Sampaikan ringkasan edukasi mitigasi singkat yang nyaman dibaca warga awam.",
   ].join("\n");
 
   const controller = new AbortController();
@@ -241,8 +289,7 @@ async function enrichDigestWithAiProvider(
 
   try {
     if (provider === "openai") {
-      const baseUrl =
-        process.env.AI_BASE_URL || "https://api.openai.com/v1";
+      const baseUrl = process.env.AI_BASE_URL || "https://api.openai.com/v1";
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
@@ -252,7 +299,7 @@ async function enrichDigestWithAiProvider(
         body: JSON.stringify({
           model,
           temperature: 0.2,
-          max_tokens: 220,
+          max_tokens: 240,
           messages: [
             { role: "system", content: systemInstruction },
             { role: "user", content: userPrompt },
@@ -282,7 +329,7 @@ async function enrichDigestWithAiProvider(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 220 },
+          generationConfig: { temperature: 0.2, maxOutputTokens: 240 },
         }),
         signal: controller.signal,
       }
@@ -365,17 +412,28 @@ export async function POST(request: NextRequest) {
       customQuestion
     );
 
-    const aiText = await enrichDigestWithAiProvider(
-      baseGuidance.plainLanguageDigest,
+    const hasApiKey = Boolean(process.env.AI_API_KEY?.trim());
+    const provider = (process.env.AI_PROVIDER || "gemini").toLowerCase();
+
+    const aiText = await enrichReplyWithAiProvider(
+      baseGuidance.assistantReply,
       baseGuidance.officialStatusSummary,
       targetHazard.officialRecommendations,
       customQuestion
     );
 
+    const engineBadgeLabel = aiText
+      ? provider === "openai"
+        ? "OpenAI Aktif"
+        : "Gemini AI Aktif"
+      : "Mode Panduan Terstruktur";
+
     const responsePayload: CopilotGuidanceResponse = {
       ...baseGuidance,
-      plainLanguageDigest: aiText || baseGuidance.plainLanguageDigest,
+      assistantReply: aiText || baseGuidance.assistantReply,
+      aiConfigured: hasApiKey && Boolean(aiText),
       engineMode: aiText ? "AI_PROVIDER" : "RULE_BASED_FALLBACK",
+      engineBadgeLabel,
       generatedAt: new Date().toISOString(),
     };
 

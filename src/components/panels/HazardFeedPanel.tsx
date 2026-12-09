@@ -1,9 +1,10 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ChevronDown,
   MapPin,
   Mountain,
   Radio,
@@ -68,17 +69,45 @@ function getHazardBadgeStyle(hazard: GeologicalHazard): string {
   return "border-tactical-border bg-tactical-elevated text-tactical-ink";
 }
 
+function getShortStatusLine(hazard: GeologicalHazard): string {
+  if (hazard.kind === "volcano") {
+    return hazard.visualObservation;
+  }
+  if (hazard.kind === "earthquake") {
+    return `${hazard.region} (${hazard.feltScaleMMI})`;
+  }
+  if (hazard.kind === "landslide") {
+    return `${hazard.region} · Pemicu: ${hazard.rainfallTrigger}`;
+  }
+  return `Kawasan pantau: ${hazard.coastalZones.join(", ")}`;
+}
+
+function getLocationLabel(hazard: GeologicalHazard): string {
+  if (hazard.kind === "volcano") {
+    return hazard.province;
+  }
+  if (hazard.kind === "earthquake") {
+    return hazard.tsunamiPotential === "TIDAK_BERPOTENSI"
+      ? "Tidak berpotensi tsunami"
+      : "Waspada tsunami";
+  }
+  if (hazard.kind === "landslide") {
+    return hazard.province;
+  }
+  return "Pesisir Selat Sunda";
+}
+
 function HazardIcon({ kind }: { kind: GeologicalHazard["kind"] }) {
   if (kind === "volcano") {
-    return <Mountain className="h-4 w-4 shrink-0" aria-hidden="true" />;
+    return <Mountain className="h-4 w-4 shrink-0 text-tactical-accent" aria-hidden="true" />;
   }
   if (kind === "earthquake") {
-    return <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />;
+    return <Activity className="h-4 w-4 shrink-0 text-orange-300" aria-hidden="true" />;
   }
   if (kind === "landslide") {
-    return <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />;
+    return <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />;
   }
-  return <Waves className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  return <Waves className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />;
 }
 
 export function HazardFeedPanel({
@@ -95,6 +124,8 @@ export function HazardFeedPanel({
   onSelectReport,
   onRetryLoad,
 }: HazardFeedPanelProps) {
+  const [expandedDetailId, setExpandedDetailId] = useState<string | null>(null);
+
   const filteredHazards = hazards.filter((item) => {
     if (activeFilter === "ALL") return true;
     if (activeFilter === "VOLCANO") return item.kind === "volcano";
@@ -132,7 +163,7 @@ export function HazardFeedPanel({
     },
     {
       id: "REPORT",
-      label: "Laporan Warga",
+      label: "Warga",
       count: reports.length,
     },
   ];
@@ -142,21 +173,24 @@ export function HazardFeedPanel({
   return (
     <section
       aria-label="Daftar pemantauan bahaya geologi aktif"
-      className="flex h-full flex-col rounded-lg border border-tactical-border bg-tactical-panel text-tactical-ink"
+      className="flex h-full flex-col rounded-xl border border-slate-800/80 bg-tactical-panel text-tactical-ink shadow-2xl"
     >
-      <div className="border-b border-tactical-subtle p-3">
+      <div className="border-b border-slate-800/80 p-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-tactical-ink">
-            Pantauan Bahaya Geologi
+          <h2 className="text-[15px] font-bold text-tactical-ink">
+            Pantauan Bahaya
           </h2>
-          <span className="font-mono text-xs text-tactical-muted">
-            {totalShown} titik
+          <span className="rounded-md bg-tactical-canvas px-2 py-0.5 text-xs font-medium text-tactical-muted">
+            <span className="font-mono text-tactical-secondary">
+              {totalShown}
+            </span>{" "}
+            titik aktif
           </span>
         </div>
 
         <nav
           aria-label="Filter kategori bahaya geologi"
-          className="mt-2.5 flex flex-wrap gap-1.5"
+          className="mt-3 flex flex-wrap gap-1.5"
         >
           {filterButtons.map((tab) => {
             const active = activeFilter === tab.id;
@@ -166,14 +200,14 @@ export function HazardFeedPanel({
                 type="button"
                 onClick={() => onChangeFilter(tab.id)}
                 aria-pressed={active}
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors ${
                   active
                     ? "border-tactical-accent bg-tactical-elevated text-tactical-ink"
                     : "border-tactical-border bg-tactical-canvas text-tactical-secondary hover:bg-tactical-elevated hover:text-tactical-ink"
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className="rounded bg-tactical-panel px-1.5 py-0.5 font-mono text-[11px] text-tactical-muted">
+                <span className="font-mono text-xs text-tactical-muted">
                   {tab.count}
                 </span>
               </button>
@@ -182,12 +216,12 @@ export function HazardFeedPanel({
         </nav>
       </div>
 
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
         {isLoading && (
           <div
             role="status"
             aria-live="polite"
-            className="rounded-md border border-tactical-subtle bg-tactical-canvas p-4 text-xs text-tactical-secondary"
+            className="rounded-xl border border-slate-800 bg-tactical-canvas p-4 text-[13.5px] leading-relaxed text-tactical-secondary"
           >
             Memuat data pemantauan terbaru dari proxy server MAGMA Indonesia...
           </div>
@@ -196,14 +230,14 @@ export function HazardFeedPanel({
         {!isLoading && errorMessage && (
           <div
             role="alert"
-            className="rounded-md border border-alert-awasEdge bg-alert-awasBg p-3.5 text-xs text-alert-awasText"
+            className="rounded-xl border border-alert-awasEdge bg-alert-awasBg p-4 text-[13.5px] leading-relaxed text-alert-awasText"
           >
-            <p className="font-semibold">Gagal memuat feed geologi</p>
+            <p className="font-semibold">Gagal memuat daftar bahaya</p>
             <p className="mt-1">{errorMessage}</p>
             <button
               type="button"
               onClick={onRetryLoad}
-              className="mt-2.5 inline-flex min-h-[44px] items-center rounded-md border border-alert-awasText bg-tactical-canvas px-3 py-1.5 text-xs font-semibold text-tactical-ink hover:bg-tactical-elevated"
+              className="mt-3 inline-flex min-h-[44px] items-center rounded-lg border border-alert-awasText bg-tactical-canvas px-3.5 py-2 text-[13px] font-semibold text-tactical-ink hover:bg-tactical-elevated"
             >
               Muat Ulang Data
             </button>
@@ -211,19 +245,19 @@ export function HazardFeedPanel({
         )}
 
         {!isLoading && !errorMessage && totalShown === 0 && (
-          <div className="rounded-md border border-tactical-subtle bg-tactical-canvas p-4 text-xs text-tactical-secondary">
+          <div className="rounded-xl border border-slate-800 bg-tactical-canvas p-4 text-[13.5px] leading-relaxed text-tactical-secondary">
             <p className="font-semibold text-tactical-ink">
               Tidak ada titik pada kategori ini
             </p>
             <p className="mt-1">
-              Belum terdapat kejadian aktif atau laporan lapangan yang cocok dengan filter yang dipilih.
+              Belum terdapat kejadian aktif atau laporan lapangan yang cocok dengan filter tersebut.
             </p>
             <button
               type="button"
               onClick={() => onChangeFilter("ALL")}
-              className="mt-2.5 inline-flex min-h-[44px] items-center rounded-md border border-tactical-border bg-tactical-elevated px-3 py-1.5 text-xs font-semibold text-tactical-ink hover:border-tactical-accent"
+              className="mt-3 inline-flex min-h-[44px] items-center rounded-lg border border-tactical-border bg-tactical-elevated px-3.5 py-2 text-[13px] font-semibold text-tactical-ink hover:border-tactical-accent"
             >
-              Tampilkan Semua Kategori
+              Tampilkan Semua
             </button>
           </div>
         )}
@@ -232,6 +266,7 @@ export function HazardFeedPanel({
           !errorMessage &&
           filteredHazards.map((hazard) => {
             const isSelected = selectedHazard?.id === hazard.id;
+            const isExpanded = expandedDetailId === hazard.id;
             const isLevelFour =
               hazard.kind === "volcano" && hazard.level === 4;
             const title = getHazardTitle(hazard);
@@ -241,109 +276,112 @@ export function HazardFeedPanel({
               ? calculateHaversineKm(userLocation, hazard.coordinates)
               : null;
 
-            if (isLevelFour && hazard.kind === "volcano") {
-              return (
-                <button
-                  key={hazard.id}
-                  type="button"
-                  onClick={() => onSelectHazard(hazard)}
-                  aria-pressed={isSelected}
-                  className={`w-full rounded-lg border-2 p-3.5 text-left transition-colors ${
-                    isSelected
-                      ? "border-tactical-ink bg-alert-awasBg"
-                      : "border-alert-awasEdge bg-[#290814] hover:bg-alert-awasBg"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-alert-awasText">
-                      <Mountain className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="font-mono text-[11px] font-bold uppercase">
-                        Prioritas Tertinggi PVMBG
-                      </span>
-                    </div>
-                    <span className="rounded border border-alert-awasEdge bg-alert-awasBg px-2 py-0.5 font-mono text-[11px] font-bold text-alert-awasText">
-                      {statusText}
-                    </span>
-                  </div>
-
-                  <h3 className="mt-1.5 text-base font-bold text-tactical-ink">
-                    {title}
-                  </h3>
-                  <p className="text-xs text-tactical-secondary">
-                    {hazard.province} ({hazard.elevationMeters} mdpl)
-                  </p>
-
-                  <p className="mt-2 text-xs leading-relaxed text-tactical-ink">
-                    {hazard.visualObservation}
-                  </p>
-
-                  <div className="mt-2.5 flex flex-wrap gap-2 rounded bg-tactical-canvas/80 px-2.5 py-1.5 font-mono text-[11px] text-tactical-secondary">
-                    <span>
-                      LAT {hazard.coordinates.latitude.toFixed(3)} | LON{" "}
-                      {hazard.coordinates.longitude.toFixed(3)}
-                    </span>
-                    <span>| Radius Larangan: {radiusKm} km</span>
-                    {distFromUser !== null && (
-                      <span className="text-tactical-accent">
-                        | Jarak Anda: {distFromUser} km
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            }
-
             return (
-              <button
+              <div
                 key={hazard.id}
-                type="button"
-                onClick={() => onSelectHazard(hazard)}
-                aria-pressed={isSelected}
-                className={`w-full rounded-md border p-3 text-left transition-colors ${
-                  isSelected
-                    ? "border-tactical-accent bg-tactical-elevated"
-                    : "border-tactical-border bg-tactical-canvas hover:bg-tactical-elevated"
+                className={`rounded-xl border transition-colors ${
+                  isLevelFour
+                    ? isSelected
+                      ? "border-alert-awasEdge bg-[#2A0915]"
+                      : "border-alert-awasEdge/80 bg-[#1F0812] hover:bg-[#2A0915]"
+                    : isSelected
+                      ? "border-tactical-accent bg-tactical-elevated/90"
+                      : "border-slate-800/90 bg-tactical-canvas hover:border-tactical-border"
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-tactical-ink">
-                    <HazardIcon kind={hazard.kind} />
-                    <h3 className="text-sm font-semibold leading-snug">
-                      {title}
-                    </h3>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${getHazardBadgeStyle(
-                      hazard
-                    )}`}
-                  >
-                    {statusText}
-                  </span>
-                </div>
-
-                <p className="mt-1 text-xs text-tactical-secondary">
-                  {hazard.kind === "volcano"
-                    ? `${hazard.province} | ${hazard.observerPost}`
-                    : hazard.kind === "earthquake"
-                      ? `${hazard.region} | ${hazard.feltScaleMMI}`
-                      : hazard.kind === "landslide"
-                        ? `${hazard.region} | Pemicu: ${hazard.rainfallTrigger}`
-                        : hazard.coastalZones.join(", ")}
-                </p>
-
-                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-tactical-muted">
-                  <span>
-                    LAT {hazard.coordinates.latitude.toFixed(3)}, LON{" "}
-                    {hazard.coordinates.longitude.toFixed(3)}
-                  </span>
-                  <span>Radius {radiusKm} km</span>
-                  {distFromUser !== null && (
-                    <span className="font-semibold text-tactical-accent">
-                      Jarak {distFromUser} km
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectHazard(hazard);
+                    setExpandedDetailId((prev) =>
+                      prev === hazard.id ? null : hazard.id
+                    );
+                  }}
+                  aria-expanded={isExpanded}
+                  className="w-full p-3.5 text-left"
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <HazardIcon kind={hazard.kind} />
+                      <h3 className="truncate text-sm font-bold text-tactical-ink">
+                        {title}
+                      </h3>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold ${getHazardBadgeStyle(
+                        hazard
+                      )}`}
+                    >
+                      {hazard.kind === "earthquake" ? (
+                        <span className="font-mono">{statusText}</span>
+                      ) : (
+                        statusText
+                      )}
                     </span>
-                  )}
-                </div>
-              </button>
+                  </div>
+
+                  <p className="mt-1.5 line-clamp-1 text-[13px] leading-relaxed text-tactical-secondary">
+                    {getShortStatusLine(hazard)}
+                  </p>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-tactical-muted">
+                    <span>{getLocationLabel(hazard)}</span>
+                    <div className="flex items-center gap-2">
+                      {distFromUser !== null ? (
+                        <span className="font-mono font-semibold text-tactical-accent">
+                          {distFromUser} km
+                        </span>
+                      ) : (
+                        <span>
+                          Radius{" "}
+                          <span className="font-mono text-tactical-secondary">
+                            {radiusKm} km
+                          </span>
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`h-4 w-4 text-tactical-muted transition-transform ${
+                          isExpanded ? "rotate-180 text-tactical-ink" : ""
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                </button>
+
+                {isExpanded && (
+                  <div className="space-y-2.5 border-t border-slate-800/80 px-3.5 pb-3.5 pt-3 text-[13px] leading-relaxed text-tactical-secondary">
+                    <p>{getShortStatusLine(hazard)}</p>
+
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-tactical-panel/90 px-3 py-2 text-xs text-tactical-muted">
+                      <span>
+                        Koordinat:{" "}
+                        <span className="font-mono text-tactical-secondary">
+                          {hazard.coordinates.latitude.toFixed(3)},{" "}
+                          {hazard.coordinates.longitude.toFixed(3)}
+                        </span>
+                      </span>
+                      <span>
+                        Radius Bahaya:{" "}
+                        <span className="font-mono text-tactical-secondary">
+                          {radiusKm} km
+                        </span>
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-tactical-ink">
+                        Rekomendasi Resmi PVMBG
+                      </p>
+                      <ul className="mt-1.5 list-disc space-y-1.5 pl-4 text-[13px] leading-relaxed text-tactical-secondary">
+                        {hazard.officialRecommendations.map((rec) => (
+                          <li key={rec}>{rec}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })}
 
@@ -357,59 +395,39 @@ export function HazardFeedPanel({
                 type="button"
                 onClick={() => onSelectReport(report)}
                 aria-pressed={isSelected}
-                className={`w-full rounded-md border p-3 text-left transition-colors ${
+                className={`w-full rounded-xl border p-3.5 text-left transition-colors ${
                   isSelected
                     ? "border-sky-400 bg-tactical-elevated"
-                    : "border-tactical-border bg-tactical-canvas hover:bg-tactical-elevated"
+                    : "border-slate-800/90 bg-tactical-canvas hover:border-tactical-border"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-tactical-ink">
-                    <Radio className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
-                    <h3 className="text-sm font-semibold leading-snug">
+                  <div className="flex min-w-0 items-center gap-2 text-tactical-ink">
+                    <Radio
+                      className="h-4 w-4 shrink-0 text-sky-300"
+                      aria-hidden="true"
+                    />
+                    <h3 className="truncate text-sm font-semibold">
                       {report.title}
                     </h3>
                   </div>
-                  <span className="shrink-0 rounded border border-sky-400 bg-[#0C253C] px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
+                  <span className="shrink-0 rounded-md border border-sky-400 bg-[#0C253C] px-2 py-0.5 text-xs font-semibold text-sky-200">
                     {report.category.replace("_", " ")}
                   </span>
                 </div>
 
-                <p className="mt-1 line-clamp-2 text-xs text-tactical-secondary">
+                <p className="mt-1.5 line-clamp-1 text-[13px] leading-relaxed text-tactical-secondary">
                   {report.description}
                 </p>
 
-                <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-tactical-muted">
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="h-3 w-3" aria-hidden="true" />
-                    {report.locationName}
-                  </span>
-                  <span>| {report.reporterUnit}</span>
+                <div className="mt-2 flex items-center gap-1.5 text-xs text-tactical-muted">
+                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{report.locationName}</span>
                 </div>
               </button>
             );
           })}
       </div>
-
-      {selectedHazard && (
-        <div className="border-t border-tactical-border bg-tactical-canvas p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-tactical-ink">
-              Rekomendasi Resmi: {getHazardTitle(selectedHazard)}
-            </span>
-            {selectedHazard.isSimulated && (
-              <span className="font-mono text-[10px] text-alert-waspadaText">
-                [SIMULASI]
-              </span>
-            )}
-          </div>
-          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-tactical-secondary">
-            {selectedHazard.officialRecommendations.slice(0, 2).map((rec) => (
-              <li key={rec}>{rec}</li>
-            ))}
-          </ul>
-        </div>
-      )}
     </section>
   );
 }

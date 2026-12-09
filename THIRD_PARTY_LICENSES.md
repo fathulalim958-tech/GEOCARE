@@ -1,6 +1,6 @@
 # Daftar Lisensi Komponen Open-Source Pihak Ketiga (Third-Party Licenses)
 
-Proyek **GEOCARE (Geological Disaster Intelligence & Community Response)** dibangun sepenuhnya menggunakan perangkat lunak dan penyedia peta berlisensi open-source sesuai ketentuan **MAGMA API Hackathon 2026 (PVMBG, Kementerian ESDM)**. Tidak ada SDK peta komersial tertutup atau komponen berbayar di dalam repositori ini.
+Proyek **GEOCARE (Geological Disaster Intelligence & Community Response)** dibangun sepenuhnya menggunakan perangkat lunak dan penyedia peta berlisensi open-source sesuai ketentuan **MAGMA API Hackathon 2026 (PVMBG, Kementerian ESDM)**. Tidak ada SDK peta komersial tertutup, API key peta berbayar, atau komponen berwatermark di dalam repositori ini.
 
 ## 1. Pustaka Perangkat Lunak (NPM Packages)
 
@@ -19,15 +19,15 @@ Proyek **GEOCARE (Geological Disaster Intelligence & Community Response)** diban
 | `postcss` | `8.5.34` | MIT | Pemrosesan stylesheet build-time | https://github.com/postcss/postcss |
 | `autoprefixer` | `10.7.1` | MIT | Kompatibilitas vendor prefix CSS lintas peramban | https://github.com/postcss/autoprefixer |
 
-## 2. Peta Dasar & Sumber Data Geologi
+## 2. Peta Dasar & Sumber Data Geologi (100% Gratis Tanpa API Key)
 
 | Sumber / Layanan | Lisensi / Ketentuan | Atribusi Wajib pada UI |
 | :--- | :--- | :--- |
 | **MAGMA Indonesia (PVMBG)** | Ketentuan Kompetisi MAGMA API Hackathon 2026 | `Sumber Data: MAGMA Indonesia, PVMBG` beserta timestamp pembaruan dan disclaimer `Aplikasi ini bukan kanal peringatan resmi PVMBG` |
-| **OpenStreetMap Contributors** | ODbL 1.0 (Open Data Commons Open Database License) | `© OpenStreetMap contributors` |
-| **CARTO Dark Matter Basemap** | CC BY 4.0 / CARTO Open Basemaps | `© OpenStreetMap contributors © CARTO` |
-| **OpenTopoMap Raster Tiles** | CC-BY-SA 3.0 (Data kontur SRTM & OSM) | `© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)` |
+| **OpenFreeMap Dark Vector Tiles** | MIT / CC-BY / ODbL (OpenMapTiles & OSM) | `OpenFreeMap © OpenMapTiles Data from OpenStreetMap` |
+| **ESRI World Topo Map Tiles** | Esri Basemap Attribution Terms / USGS / OSM | `Tiles © Esri, HERE, Garmin, USGS, OpenStreetMap contributors` |
+| **OpenStreetMap Standard Tiles** | ODbL 1.0 (Open Data Commons Open Database License) | `© OpenStreetMap contributors` |
 
 ## 3. Aset Visual Orisinal
 
-- **Logo Vektor GEOCARE** (`src/components/brand/GeocareLogo.tsx`): Dibuat secara orisinal menggunakan geometri SVG mandiri (kontur gunung, gelombang seismik, dan lingkaran kompas) di bawah lisensi MIT proyek ini, serta tidak memakai lambang resmi PVMBG, Badan Geologi, maupun Kementerian ESDM.
+- **Logo Vektor GEOCARE** (`src/components/brand/GeocareLogo.tsx` & `src/app/icon.svg`): Dibuat secara orisinal menggunakan geometri SVG mandiri di bawah lisensi MIT proyek ini, serta tidak memakai lambang resmi PVMBG, Badan Geologi, maupun Kementerian ESDM.

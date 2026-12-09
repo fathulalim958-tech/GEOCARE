@@ -147,6 +147,7 @@ export interface CopilotGuidanceResponse {
   officialStatusSummary: string;
   distanceContext: string | null;
   plainLanguageDigest: string;
+  assistantReply: string;
   glossary: GlossaryEntry[];
   evacuationSteps: string[];
   goBagChecklist: {
@@ -155,6 +156,11 @@ export interface CopilotGuidanceResponse {
     reason: string;
   }[];
   guardrailNote: string;
+  aiConfigured: boolean;
   engineMode: "AI_PROVIDER" | "RULE_BASED_FALLBACK";
+  engineBadgeLabel:
+    | "Gemini AI Aktif"
+    | "OpenAI Aktif"
+    | "Mode Panduan Terstruktur";
   generatedAt: string;
 }

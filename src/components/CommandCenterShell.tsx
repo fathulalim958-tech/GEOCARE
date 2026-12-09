@@ -1,15 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, Compass, ListFilter, Map as MapIcon } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ListFilter, Map as MapIcon, MessageSquare } from "lucide-react";
 import { assessNearestHazard } from "@/lib/geo";
 import { BottomAttributionBar } from "@/components/hud/BottomAttributionBar";
 import { TopHudBar } from "@/components/hud/TopHudBar";
+import { UserGuideModal } from "@/components/hud/UserGuideModal";
+import { CompactProximityBar } from "@/components/map/CompactProximityBar";
 import {
   GeologicalMapCanvas,
   type BasemapStyleId,
 } from "@/components/map/GeologicalMapCanvas";
-import { ProximityStatusBanner } from "@/components/map/ProximityStatusBanner";
+import { MapLegend } from "@/components/map/MapLegend";
 import {
   HazardFeedPanel,
   type FeedFilterCategory,
@@ -27,7 +29,13 @@ interface CommandCenterShellProps {
   initialReports: CommunityReport[];
 }
 
-type MobilePane = "map" | "hazards" | "proximity" | "copilot";
+type MobilePane = "map" | "hazards" | "copilot";
+
+const BASEMAP_SEQUENCE: BasemapStyleId[] = [
+  "openfreemap-dark",
+  "esri-world-topo",
+  "osm-standard",
+];
 
 export function CommandCenterShell({
   initialGeology,
@@ -62,9 +70,11 @@ export function CommandCenterShell({
   const [pickLocationMode, setPickLocationMode] = useState<boolean>(false);
 
   const [is3DView, setIs3DView] = useState<boolean>(true);
-  const [basemap, setBasemap] = useState<BasemapStyleId>("carto-dark");
+  const [basemap, setBasemap] = useState<BasemapStyleId>("openfreemap-dark");
   const [motionPaused, setMotionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const guideTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (mobilePane === "map") {
@@ -85,6 +95,20 @@ export function CommandCenterShell({
       userLocation ? assessNearestHazard(userLocation, allHazards) : null,
     [userLocation, allHazards]
   );
+
+  const handleCycleBasemap = useCallback(() => {
+    setBasemap((current) => {
+      const idx = BASEMAP_SEQUENCE.indexOf(current);
+      return BASEMAP_SEQUENCE[(idx + 1) % BASEMAP_SEQUENCE.length];
+    });
+  }, []);
+
+  const handleCloseGuide = useCallback(() => {
+    setGuideOpen(false);
+    window.setTimeout(() => {
+      guideTriggerRef.current?.focus();
+    }, 0);
+  }, []);
 
   const handleRefreshGeology = useCallback(async () => {
     setIsLoadingGeology(true);
@@ -121,9 +145,6 @@ export function CommandCenterShell({
   const handleSelectHazard = useCallback((hazard: GeologicalHazard) => {
     setSelectedReport(null);
     setSelectedHazardId(hazard.id);
-    if (window.innerWidth < 768) {
-      setMobilePane("map");
-    }
   }, []);
 
   const handleSelectReport = useCallback((report: CommunityReport) => {
@@ -148,7 +169,7 @@ export function CommandCenterShell({
 
   const handleRequestGps = useCallback(() => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGpsError("Peramban ini tidak mendukung fitur Geolocation.");
+      setGpsError("Peramban ini tidak mendukung Geolocation.");
       return;
     }
 
@@ -167,8 +188,8 @@ export function CommandCenterShell({
         setGpsLoading(false);
         setGpsError(
           err.code === err.PERMISSION_DENIED
-            ? "Izin akses lokasi ditolak oleh pengguna."
-            : "Sinyal lokasi perangkat tidak tersedia saat ini."
+            ? "Izin akses lokasi ditolak pengguna."
+            : "Sinyal lokasi perangkat belum tersedia."
         );
       },
       { enableHighAccuracy: true, timeout: 8000 }
@@ -189,25 +210,23 @@ export function CommandCenterShell({
         is3DView={is3DView}
         basemap={basemap}
         motionPaused={motionPaused}
+        guideTriggerRef={guideTriggerRef}
         onRefresh={() => void handleRefreshGeology()}
         onToggle3DView={() => setIs3DView((prev) => !prev)}
-        onToggleBasemap={() =>
-          setBasemap((prev) =>
-            prev === "carto-dark" ? "opentopomap" : "carto-dark"
-          )
-        }
+        onCycleBasemap={handleCycleBasemap}
         onToggleMotionPaused={() => setMotionPaused((prev) => !prev)}
+        onOpenGuide={() => setGuideOpen(true)}
       />
 
       <nav
         aria-label="Navigasi panel tampilan seluler"
-        className="grid grid-cols-4 gap-1.5 border-b border-tactical-border bg-tactical-panel p-1.5 md:hidden"
+        className="grid grid-cols-3 gap-2 border-b border-slate-800/80 bg-tactical-panel p-2 md:hidden"
       >
         <button
           type="button"
           onClick={() => setMobilePane("map")}
           aria-pressed={mobilePane === "map"}
-          className={`flex min-h-[44px] flex-col items-center justify-center rounded-md text-[11px] font-semibold ${
+          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
             mobilePane === "map"
               ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
               : "border border-transparent text-tactical-secondary"
@@ -219,23 +238,9 @@ export function CommandCenterShell({
 
         <button
           type="button"
-          onClick={() => setMobilePane("proximity")}
-          aria-pressed={mobilePane === "proximity"}
-          className={`flex min-h-[44px] flex-col items-center justify-center rounded-md text-[11px] font-semibold ${
-            mobilePane === "proximity"
-              ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
-              : "border border-transparent text-tactical-secondary"
-          }`}
-        >
-          <Compass className="h-4 w-4" aria-hidden="true" />
-          <span>Radius Saya</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setMobilePane("hazards")}
           aria-pressed={mobilePane === "hazards"}
-          className={`flex min-h-[44px] flex-col items-center justify-center rounded-md text-[11px] font-semibold ${
+          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
             mobilePane === "hazards"
               ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
               : "border border-transparent text-tactical-secondary"
@@ -249,26 +254,22 @@ export function CommandCenterShell({
           type="button"
           onClick={() => setMobilePane("copilot")}
           aria-pressed={mobilePane === "copilot"}
-          className={`flex min-h-[44px] flex-col items-center justify-center rounded-md text-[11px] font-semibold ${
+          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
             mobilePane === "copilot"
               ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
               : "border border-transparent text-tactical-secondary"
           }`}
         >
-          <BookOpen className="h-4 w-4" aria-hidden="true" />
-          <span>Mitigasi</span>
+          <MessageSquare className="h-4 w-4" aria-hidden="true" />
+          <span>AI &amp; Warga</span>
         </button>
       </nav>
 
-      {/* Single-instance 3-breakpoint responsive layout:
-          Mobile (<768px): dedicated 4-tab view switcher
-          Tablet (768px-1279px): top 38% 3D map + middle proximity strip + bottom 2-column panels
-          Desktop (>=1280px): full-bleed 3D map with floating Left, Center-Top, and Right panels */}
-      <main className="relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[38%_auto_minmax(0,1fr)] md:gap-2.5 md:p-2.5 xl:block xl:p-0">
+      <main className="relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[42%_auto_minmax(0,1fr)] md:gap-3 md:p-3 xl:block xl:p-0">
         <div
           className={`${
-            mobilePane === "map" ? "flex-1" : "hidden"
-          } min-h-0 w-full md:col-span-2 md:row-start-1 md:block md:h-full md:overflow-hidden md:rounded-lg md:border md:border-tactical-border xl:absolute xl:inset-0 xl:z-0 xl:rounded-none xl:border-0`}
+            mobilePane === "map" ? "relative flex-1" : "hidden"
+          } min-h-0 w-full md:relative md:col-span-2 md:row-start-1 md:block md:h-full md:overflow-hidden md:rounded-xl md:border md:border-slate-800 xl:absolute xl:inset-0 xl:z-0 xl:rounded-none xl:border-0`}
         >
           <GeologicalMapCanvas
             hazards={allHazards}
@@ -285,12 +286,18 @@ export function CommandCenterShell({
             onSelectReport={handleSelectReport}
             onMapPickLocation={handleApplyLocation}
           />
+
+          {/* Collapsible MapLegend docked at bottom-left of open map canvas (above bottom location bar) */}
+          <div className="absolute bottom-3 left-3 z-20 xl:bottom-[78px] xl:left-[368px]">
+            <MapLegend />
+          </div>
         </div>
 
+        {/* Left Hazard Feed (340px on Desktop) */}
         <div
           className={`${
-            mobilePane === "hazards" ? "flex-1 overflow-hidden p-2.5" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-3 xl:left-3 xl:top-3 xl:z-10 xl:w-[365px]`}
+            mobilePane === "hazards" ? "flex-1 overflow-hidden p-3" : "hidden"
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:left-4 xl:top-4 xl:z-10 xl:w-[340px]`}
         >
           <HazardFeedPanel
             hazards={allHazards}
@@ -308,35 +315,37 @@ export function CommandCenterShell({
           />
         </div>
 
+        {/* Compact Bottom-Center Proximity Pill Bar */}
         <div
           className={`${
-            mobilePane === "proximity"
-              ? "flex-1 overflow-y-auto p-2.5"
-              : "hidden"
-          } md:col-span-2 md:row-start-2 md:block md:p-0 xl:absolute xl:left-[380px] xl:right-[420px] xl:top-3 xl:z-10 xl:mx-auto xl:max-w-[560px]`}
+            mobilePane === "map" ? "block p-2.5 pt-2" : "hidden"
+          } md:col-span-2 md:row-start-2 md:block md:p-0 xl:pointer-events-none xl:absolute xl:bottom-4 xl:left-[368px] xl:right-[408px] xl:z-20 xl:flex xl:justify-center`}
         >
-          <ProximityStatusBanner
-            userLocation={userLocation}
-            assessment={nearestAssessment}
-            gpsLoading={gpsLoading}
-            gpsError={gpsError}
-            pickLocationMode={pickLocationMode}
-            onRequestGps={handleRequestGps}
-            onTogglePickMode={() => {
-              setPickLocationMode((prev) => !prev);
-              if (window.innerWidth < 768) {
-                setMobilePane("map");
-              }
-            }}
-            onApplyPresetLocation={handleApplyLocation}
-            onClearLocation={() => setUserLocation(null)}
-          />
+          <div className="w-full xl:pointer-events-auto xl:w-auto xl:max-w-[620px]">
+            <CompactProximityBar
+              userLocation={userLocation}
+              assessment={nearestAssessment}
+              gpsLoading={gpsLoading}
+              gpsError={gpsError}
+              pickLocationMode={pickLocationMode}
+              onRequestGps={handleRequestGps}
+              onTogglePickMode={() => {
+                setPickLocationMode((prev) => !prev);
+                if (window.innerWidth < 768) {
+                  setMobilePane("map");
+                }
+              }}
+              onApplyPresetLocation={handleApplyLocation}
+              onClearLocation={() => setUserLocation(null)}
+            />
+          </div>
         </div>
 
+        {/* Right Interactive AI Copilot & Community Panel (380px on Desktop) */}
         <div
           className={`${
-            mobilePane === "copilot" ? "flex-1 overflow-hidden p-2.5" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-3 xl:right-3 xl:top-3 xl:z-10 xl:w-[405px]`}
+            mobilePane === "copilot" ? "flex-1 overflow-hidden p-3" : "hidden"
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:right-4 xl:top-4 xl:z-10 xl:w-[380px]`}
         >
           <RightWorkspacePanel
             selectedHazard={selectedHazard}
@@ -350,6 +359,7 @@ export function CommandCenterShell({
       </main>
 
       <BottomAttributionBar meta={geology.meta} />
+      <UserGuideModal open={guideOpen} onClose={handleCloseGuide} />
     </div>
   );
 }

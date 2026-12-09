@@ -10,13 +10,13 @@ const config: Config = {
     extend: {
       colors: {
         tactical: {
-          canvas: "#090D16",
-          panel: "#0E1525",
-          elevated: "#162033",
-          border: "#556E9B",
-          subtle: "#263552",
-          ink: "#F1F5F9",
-          secondary: "#CBD5E1",
+          canvas: "#0B1120",
+          panel: "#111827",
+          elevated: "#1E293B",
+          border: "#566D92",
+          subtle: "#1F2937",
+          ink: "#F8FAFC",
+          secondary: "#E2E8F0",
           muted: "#94A3B8",
           accent: "#34D399",
           accentDark: "#052E1E",

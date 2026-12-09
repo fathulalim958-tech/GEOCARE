@@ -15,7 +15,10 @@ import type {
   GeologicalHazard,
 } from "@/types/geology";
 
-export type BasemapStyleId = "carto-dark" | "opentopomap";
+export type BasemapStyleId =
+  | "openfreemap-dark"
+  | "esri-world-topo"
+  | "osm-standard";
 
 interface GeologicalMapCanvasProps {
   hazards: GeologicalHazard[];
@@ -33,8 +36,15 @@ interface GeologicalMapCanvasProps {
   onMapPickLocation: (coords: Coordinates) => void;
 }
 
-function buildMapStyle(basemap: BasemapStyleId): maplibregl.StyleSpecification {
-  const isTopo = basemap === "opentopomap";
+// 100% free, API-key-free styles verified without watermarks or busy elevation triangle clutter.
+function resolveMapStyle(
+  basemap: BasemapStyleId
+): string | maplibregl.StyleSpecification {
+  if (basemap === "openfreemap-dark") {
+    return "https://tiles.openfreemap.org/styles/dark";
+  }
+
+  const isTopo = basemap === "esri-world-topo";
   return {
     version: 8,
     sources: {
@@ -42,18 +52,14 @@ function buildMapStyle(basemap: BasemapStyleId): maplibregl.StyleSpecification {
         type: "raster",
         tiles: isTopo
           ? [
-              "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
-              "https://b.tile.opentopomap.org/{z}/{x}/{y}.png",
+              "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
             ]
-          : [
-              "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-              "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-              "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-            ],
+          : ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
         tileSize: 256,
+        maxzoom: 19,
         attribution: isTopo
-          ? "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)"
-          : "© OpenStreetMap contributors © CARTO",
+          ? "Tiles © Esri, HERE, Garmin, USGS, OpenStreetMap contributors"
+          : "© OpenStreetMap contributors",
       },
     },
     layers: [
@@ -61,7 +67,7 @@ function buildMapStyle(basemap: BasemapStyleId): maplibregl.StyleSpecification {
         id: "background-base",
         type: "background",
         paint: {
-          "background-color": "#090D16",
+          "background-color": "#0B1120",
         },
       },
       {
@@ -71,8 +77,7 @@ function buildMapStyle(basemap: BasemapStyleId): maplibregl.StyleSpecification {
         minzoom: 0,
         maxzoom: 19,
         paint: {
-          "raster-opacity": isTopo ? 0.78 : 0.95,
-          "raster-contrast": isTopo ? 0.1 : 0.08,
+          "raster-opacity": 0.96,
         },
       },
     ],
@@ -144,7 +149,7 @@ function getMarkerPalette(hazard: GeologicalHazard): {
   }
 
   return {
-    bg: "#0E1525",
+    bg: "#111827",
     border: "#38BDF8",
     text: "#E0F2FE",
     code: "TS",
@@ -180,7 +185,7 @@ export function GeologicalMapCanvas({
   const pickModeRef = useRef<boolean>(pickLocationMode);
   const onMapPickRef = useRef(onMapPickLocation);
   const appliedBasemapRef = useRef<BasemapStyleId>(basemap);
-  const [mapReady, setMapReady] = useState(false);
+  const [styleRevision, setStyleRevision] = useState(0);
 
   pickModeRef.current = pickLocationMode;
   onMapPickRef.current = onMapPickLocation;
@@ -197,11 +202,11 @@ export function GeologicalMapCanvas({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: buildMapStyle(basemap),
-      center: [112.2, -7.55],
-      zoom: 5.5,
+      style: resolveMapStyle(basemap),
+      center: [111.8, -7.5],
+      zoom: 5.7,
       pitch: is3DView ? 45 : 0,
-      bearing: is3DView ? -10 : 0,
+      bearing: is3DView ? -8 : 0,
       maxPitch: 65,
       attributionControl: false,
     });
@@ -217,11 +222,11 @@ export function GeologicalMapCanvas({
 
     map.addControl(
       new maplibregl.AttributionControl({ compact: true }),
-      "bottom-left"
+      "top-left"
     );
 
-    map.on("load", () => {
-      setMapReady(true);
+    map.on("style.load", () => {
+      setStyleRevision((rev) => rev + 1);
     });
 
     map.on("click", (event) => {
@@ -244,7 +249,6 @@ export function GeologicalMapCanvas({
       map.remove();
       mapRef.current = null;
     };
-    // Map initializes once on mount; dynamic props synchronize in dedicated effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -254,11 +258,7 @@ export function GeologicalMapCanvas({
       return;
     }
     appliedBasemapRef.current = basemap;
-    setMapReady(false);
-    map.setStyle(buildMapStyle(basemap));
-    map.once("styledata", () => {
-      setMapReady(true);
-    });
+    map.setStyle(resolveMapStyle(basemap));
   }, [basemap]);
 
   useEffect(() => {
@@ -267,14 +267,14 @@ export function GeologicalMapCanvas({
       return;
     }
     const targetPitch = is3DView ? 45 : 0;
-    const targetBearing = is3DView ? -10 : 0;
+    const targetBearing = is3DView ? -8 : 0;
     if (prefersReducedMotion()) {
       map.jumpTo({ pitch: targetPitch, bearing: targetBearing });
     } else {
       map.easeTo({
         pitch: targetPitch,
         bearing: targetBearing,
-        duration: 650,
+        duration: 600,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,7 +289,7 @@ export function GeologicalMapCanvas({
       selectedHazard.coordinates.longitude,
       selectedHazard.coordinates.latitude,
     ];
-    const zoom = selectedHazard.kind === "volcano" ? 10.6 : 9.2;
+    const zoom = selectedHazard.kind === "volcano" ? 10.5 : 9.2;
 
     if (prefersReducedMotion()) {
       map.jumpTo({
@@ -302,7 +302,7 @@ export function GeologicalMapCanvas({
         center: destination,
         zoom,
         pitch: is3DView ? 48 : 0,
-        bearing: is3DView ? -14 : 0,
+        bearing: is3DView ? -12 : 0,
         speed: 1.25,
         curve: 1.35,
         essential: true,
@@ -378,14 +378,15 @@ export function GeologicalMapCanvas({
       core.style.cssText = [
         `background: ${palette.bg}`,
         `color: ${palette.text}`,
-        `border: 2px solid ${isSelected ? "#F1F5F9" : palette.border}`,
-        "border-radius: 6px",
-        "padding: 3px 7px",
+        `border: 2px solid ${isSelected ? "#F8FAFC" : palette.border}`,
+        "border-radius: 8px",
+        "padding: 4px 8px",
         "font-family: var(--font-jetbrains-mono), ui-monospace, monospace",
         "font-size: 11px",
         "font-weight: 700",
         "line-height: 1.2",
-        `transform: ${isSelected ? "scale(1.14)" : "scale(1)"}`,
+        "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45)",
+        `transform: ${isSelected ? "scale(1.15)" : "scale(1)"}`,
         "transition: transform 150ms ease",
       ].join(";");
       btn.appendChild(core);
@@ -427,18 +428,19 @@ export function GeologicalMapCanvas({
       const core = document.createElement("span");
       core.textContent = "LP";
       core.style.cssText = [
-        "background: #0E1525",
+        "background: #111827",
         "color: #E0F2FE",
-        `border: 2px solid ${isSelected ? "#F1F5F9" : "#38BDF8"}`,
+        `border: 2px solid ${isSelected ? "#F8FAFC" : "#38BDF8"}`,
         "border-radius: 9999px",
-        "width: 28px",
-        "height: 28px",
+        "width: 30px",
+        "height: 30px",
         "display: inline-flex",
         "align-items: center",
         "justify-content: center",
         "font-family: var(--font-jetbrains-mono), ui-monospace, monospace",
         "font-size: 10px",
         "font-weight: 700",
+        "box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4)",
       ].join(";");
       btn.appendChild(core);
 
@@ -487,8 +489,8 @@ export function GeologicalMapCanvas({
       "height: 22px",
       "border-radius: 9999px",
       "background: #34D399",
-      "border: 3px solid #090D16",
-      "box-shadow: 0 0 0 2px #F1F5F9",
+      "border: 3px solid #0B1120",
+      "box-shadow: 0 0 0 2px #F8FAFC",
     ].join(";");
 
     userMarkerRef.current = new maplibregl.Marker({
@@ -501,7 +503,7 @@ export function GeologicalMapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReady) {
+    if (!map || styleRevision === 0 || !map.isStyleLoaded()) {
       return;
     }
 
@@ -547,7 +549,7 @@ export function GeologicalMapCanvas({
         source: RADIUS_SOURCE_ID,
         paint: {
           "fill-color": strokeColor,
-          "fill-opacity": 0.16,
+          "fill-opacity": 0.18,
         },
       });
       map.addLayer({
@@ -556,7 +558,7 @@ export function GeologicalMapCanvas({
         source: RADIUS_SOURCE_ID,
         paint: {
           "line-color": strokeColor,
-          "line-width": 2,
+          "line-width": 2.25,
           "line-dasharray": [3, 2],
         },
       });
@@ -602,15 +604,15 @@ export function GeologicalMapCanvas({
         source: HAVERSINE_SOURCE_ID,
         paint: {
           "line-color": "#34D399",
-          "line-width": 2.25,
+          "line-width": 2.5,
           "line-dasharray": [2, 2],
         },
       });
     }
-  }, [mapReady, selectedHazard, userLocation, nearestAssessment]);
+  }, [styleRevision, selectedHazard, userLocation, nearestAssessment]);
 
   return (
-    <div className="relative h-full w-full bg-tactical-canvas">
+    <div className="geocare-map-shell relative h-full w-full bg-tactical-canvas">
       <div
         ref={containerRef}
         className={`h-full w-full ${pickLocationMode ? "cursor-crosshair" : ""}`}
@@ -620,9 +622,9 @@ export function GeologicalMapCanvas({
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-md border border-tactical-accent bg-tactical-panel px-3.5 py-2 text-xs font-medium text-tactical-ink shadow-md"
+          className="pointer-events-none absolute left-1/2 top-4 z-20 -translate-x-1/2 rounded-full border border-tactical-accent bg-tactical-panel px-4 py-2 text-[13px] font-medium text-tactical-ink shadow-lg"
         >
-          Mode pilih titik aktif: klik area mana pun pada peta untuk menghitung jarak Haversine ke pusat bahaya terdekat.
+          Klik titik mana pun di peta untuk mengukur jarak aman ke pusat bahaya terdekat
         </div>
       )}
     </div>

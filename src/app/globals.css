@@ -6,8 +6,6 @@
 
 @layer base {
   :root {
-    --font-plus-jakarta: "Plus Jakarta Sans", "Segoe UI", Roboto, system-ui, -apple-system, sans-serif;
-    --font-jetbrains-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
     color-scheme: dark;
   }
 
@@ -15,9 +13,10 @@
   body {
     margin: 0;
     padding: 0;
-    background-color: #090d16;
-    color: #f1f5f9;
-    font-family: var(--font-plus-jakarta);
+    background-color: #0b1120;
+    color: #f8fafc;
+    font-family: var(--font-plus-jakarta), system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -43,7 +42,7 @@
     cursor: not-allowed;
   }
 
-  /* High-contrast 10.11:1 focus indicator across all keyboard-reachable controls. */
+  /* High-contrast focus indicator across all keyboard-reachable controls. */
   :focus-visible {
     outline: 2px solid #34d399;
     outline-offset: 2px;
@@ -53,7 +52,7 @@
 @keyframes geocare-ping {
   0% {
     transform: scale(0.85);
-    opacity: 0.9;
+    opacity: 0.85;
   }
   80%,
   100% {
@@ -64,9 +63,9 @@
 
 .geocare-marker-ping {
   position: absolute;
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
   border-width: 2px;
   border-style: solid;
   pointer-events: none;
@@ -79,11 +78,13 @@
   }
 }
 
-/* MapLibre control dark theme harmonization with 3.55:1 accessible borders. */
+/* MapLibre control dark theme harmonization and open-canvas positioning. */
 .maplibregl-ctrl-group {
-  background: #0e1525 !important;
-  border: 1px solid #556e9b !important;
-  box-shadow: none !important;
+  background: #111827 !important;
+  border: 1px solid #566d92 !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35) !important;
 }
 
 .maplibregl-ctrl-group button {
@@ -93,11 +94,26 @@
 }
 
 .maplibregl-ctrl-attrib {
-  background-color: rgba(14, 21, 37, 0.9) !important;
+  background-color: rgba(17, 24, 39, 0.88) !important;
   color: #cbd5e1 !important;
   font-size: 11px !important;
+  border-radius: 6px !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
 }
 
 .maplibregl-ctrl-attrib a {
   color: #34d399 !important;
+}
+
+/* Offset MapLibre zoom/compass and compact attribution on wide screens so floating panels and bottom pill bar never overlap them. */
+@media (min-width: 1280px) {
+  .geocare-map-shell .maplibregl-ctrl-bottom-right {
+    right: 404px;
+    bottom: 78px;
+  }
+
+  .geocare-map-shell .maplibregl-ctrl-top-left {
+    left: 364px;
+    top: 14px;
+  }
 }
