@@ -1,0 +1,160 @@
+export type VolcanoAlertLevel = 1 | 2 | 3 | 4;
+
+export type VolcanoStatusLabel =
+  | "Level I (Normal)"
+  | "Level II (Waspada)"
+  | "Level III (Siaga)"
+  | "Level IV (Awas)";
+
+export interface Coordinates {
+  latitude: number;
+  longitude: number;
+}
+
+export interface VolcanoHazard {
+  id: string;
+  kind: "volcano";
+  name: string;
+  province: string;
+  coordinates: Coordinates;
+  elevationMeters: number;
+  level: VolcanoAlertLevel;
+  statusLabel: VolcanoStatusLabel;
+  exclusionRadiusKm: number;
+  sectoralWarning?: string;
+  visualObservation: string;
+  seismicSummary: string;
+  officialRecommendations: string[];
+  technicalTerms: string[];
+  observerPost: string;
+  updatedAt: string;
+  isSimulated?: boolean;
+}
+
+export interface EarthquakeHazard {
+  id: string;
+  kind: "earthquake";
+  title: string;
+  region: string;
+  coordinates: Coordinates;
+  magnitude: number;
+  depthKm: number;
+  tsunamiPotential: "TIDAK_BERPOTENSI" | "WASPADA_TSUNAMI";
+  feltScaleMMI: string;
+  impactRadiusKm: number;
+  tectonicMechanism: string;
+  officialRecommendations: string[];
+  technicalTerms: string[];
+  updatedAt: string;
+  isSimulated?: boolean;
+}
+
+export interface TsunamiAdvisory {
+  id: string;
+  kind: "tsunami";
+  title: string;
+  sourceEarthquakeId?: string;
+  coastalZones: string[];
+  coordinates: Coordinates;
+  advisoryLevel: "TIDAK_ADA" | "WASPADA" | "SIAGA" | "AWAS";
+  estimatedWaveMeters?: number;
+  impactRadiusKm: number;
+  officialRecommendations: string[];
+  technicalTerms: string[];
+  updatedAt: string;
+  isSimulated?: boolean;
+}
+
+export interface LandslideHazard {
+  id: string;
+  kind: "landslide";
+  title: string;
+  region: string;
+  province: string;
+  coordinates: Coordinates;
+  susceptibilityLevel: "RENDAH" | "MENENGAH" | "TINGGI";
+  rainfallTrigger: string;
+  impactRadiusKm: number;
+  geologicalCondition: string;
+  officialRecommendations: string[];
+  technicalTerms: string[];
+  updatedAt: string;
+  isSimulated?: boolean;
+}
+
+export type GeologicalHazard =
+  | VolcanoHazard
+  | EarthquakeHazard
+  | TsunamiAdvisory
+  | LandslideHazard;
+
+export type ReportCategory =
+  | "HUJAN_ABU"
+  | "GUNCANGAN_GEMPA"
+  | "RETAKAN_TANAH"
+  | "JALUR_EVAKUASI"
+  | "VISUAL_KAWAH";
+
+export interface CommunityReport {
+  id: string;
+  kind: "report";
+  reporterUnit: string;
+  reporterRole: "RELAWAN_TERVERIFIKASI" | "WARGA_TERDAFTAR";
+  category: ReportCategory;
+  title: string;
+  description: string;
+  locationName: string;
+  coordinates: Coordinates;
+  relatedHazardId?: string;
+  photoDataUrl?: string;
+  photoMimeType?: string;
+  createdAt: string;
+  verifiedSession: boolean;
+  isSimulatedExample?: boolean;
+}
+
+export interface CacheMetadata {
+  fetchedAt: string;
+  expiresAt: string;
+  cacheAgeSeconds: number;
+  ttlSeconds: number;
+  cacheHit: boolean;
+  dataSourceMode: "SIMULATION_MOCK" | "LIVE_MAGMA_API";
+  attributionSource: "MAGMA Indonesia, PVMBG";
+  disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG";
+  tokenStatus: {
+    hasCachedToken: boolean;
+    tokenExpiresAt: string | null;
+    authCountLastHour: number;
+  };
+}
+
+export interface GeologyApiResponse {
+  volcanoes: VolcanoHazard[];
+  earthquakes: EarthquakeHazard[];
+  tsunamis: TsunamiAdvisory[];
+  landslides: LandslideHazard[];
+  meta: CacheMetadata;
+}
+
+export interface GlossaryEntry {
+  term: string;
+  plainExplanation: string;
+}
+
+export interface CopilotGuidanceResponse {
+  hazardId: string | null;
+  officialStatusSummary: string;
+  distanceContext: string | null;
+  plainLanguageDigest: string;
+  glossary: GlossaryEntry[];
+  evacuationSteps: string[];
+  goBagChecklist: {
+    id: string;
+    label: string;
+    reason: string;
+  }[];
+  guardrailNote: string;
+  engineMode: "AI_PROVIDER" | "RULE_BASED_FALLBACK";
+  generatedAt: string;
+}
