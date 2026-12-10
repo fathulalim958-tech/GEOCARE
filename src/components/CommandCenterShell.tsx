@@ -22,6 +22,7 @@ import type {
   Coordinates,
   GeologicalHazard,
   GeologyApiResponse,
+  LocationAwarenessResult,
 } from "@/types/geology";
 
 interface CommandCenterShellProps {
@@ -65,6 +66,10 @@ export function CommandCenterShell({
     useState<CommunityReport | null>(null);
 
   const [userLocation, setUserLocation] = useState<Coordinates | null>(null);
+  const [krbResult, setKrbResult] = useState<LocationAwarenessResult | null>(
+    null
+  );
+  const [krbLoading, setKrbLoading] = useState<boolean>(false);
   const [gpsLoading, setGpsLoading] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [pickLocationMode, setPickLocationMode] = useState<boolean>(false);
@@ -162,6 +167,28 @@ export function CommandCenterShell({
       const nearest = assessNearestHazard(coords, allHazards);
       if (nearest) {
         setSelectedHazardId(nearest.hazard.id);
+      }
+
+      if (
+        coords.latitude >= -11.5 &&
+        coords.latitude <= 6.5 &&
+        coords.longitude >= 94.5 &&
+        coords.longitude <= 141.5
+      ) {
+        setKrbLoading(true);
+        fetch(
+          `/api/magma/location-awareness?lat=${coords.latitude}&lng=${coords.longitude}`
+        )
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: LocationAwarenessResult | null) => {
+            if (data) setKrbResult(data);
+          })
+          .catch(() => {
+            // Keep Haversine proximity active if upstream KRB lookup fails.
+          })
+          .finally(() => setKrbLoading(false));
+      } else {
+        setKrbResult(null);
       }
     },
     [allHazards]
@@ -325,6 +352,8 @@ export function CommandCenterShell({
             <CompactProximityBar
               userLocation={userLocation}
               assessment={nearestAssessment}
+              krbResult={krbResult}
+              krbLoading={krbLoading}
               gpsLoading={gpsLoading}
               gpsError={gpsError}
               pickLocationMode={pickLocationMode}
@@ -336,7 +365,10 @@ export function CommandCenterShell({
                 }
               }}
               onApplyPresetLocation={handleApplyLocation}
-              onClearLocation={() => setUserLocation(null)}
+              onClearLocation={() => {
+                setUserLocation(null);
+                setKrbResult(null);
+              }}
             />
           </div>
         </div>

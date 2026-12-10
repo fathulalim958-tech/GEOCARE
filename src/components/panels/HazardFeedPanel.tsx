@@ -369,6 +369,16 @@ export function HazardFeedPanel({
                       </span>
                     </div>
 
+                    {hazard.kind === "volcano" && hazard.latestEruption && (
+                      <div className="rounded-lg border border-alert-siagaEdge/60 bg-alert-siagaBg/40 px-3 py-2 text-xs text-alert-siagaText">
+                        <span className="font-bold">
+                          Erupsi Terkini ({hazard.latestEruption.localDatetime}{" "}
+                          {hazard.latestEruption.timeZone}):
+                        </span>{" "}
+                        {hazard.latestEruption.visualDescription}
+                      </div>
+                    )}
+
                     <div>
                       <p className="text-xs font-semibold uppercase tracking-wide text-tactical-ink">
                         Rekomendasi Resmi PVMBG

@@ -13,9 +13,10 @@
 *.tsbuildinfo
 next-env.d.ts
 
-# Local secrets (never commit real MAGMA keys)
+# Local secrets & downloaded OpenAPI spec (never commit real MAGMA keys or raw collection)
 .env
 .env*.local
+magma-openapi-v2.json
 
 # Logs
 npm-debug.log*

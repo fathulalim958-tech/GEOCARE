@@ -11,8 +11,18 @@ export interface Coordinates {
   longitude: number;
 }
 
+export interface EruptionNoticeSummary {
+  id: string;
+  localDatetime: string;
+  timeZone: string;
+  visualDescription: string;
+  instrumentalDescription?: string;
+  photoUrl?: string | null;
+}
+
 export interface VolcanoHazard {
   id: string;
+  code?: string;
   kind: "volcano";
   name: string;
   province: string;
@@ -28,6 +38,8 @@ export interface VolcanoHazard {
   technicalTerms: string[];
   observerPost: string;
   updatedAt: string;
+  latestEruption?: EruptionNoticeSummary;
+  sourceUrl?: string;
   isSimulated?: boolean;
 }
 
@@ -120,6 +132,8 @@ export interface CacheMetadata {
   ttlSeconds: number;
   cacheHit: boolean;
   dataSourceMode: "SIMULATION_MOCK" | "LIVE_MAGMA_API";
+  upstreamStatus?: "LIVE" | "STALE_CACHE" | "MOCK_FALLBACK" | "SIMULATION";
+  isStaleFallback?: boolean;
   attributionSource: "MAGMA Indonesia, PVMBG";
   disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG";
   tokenStatus: {
@@ -127,6 +141,38 @@ export interface CacheMetadata {
     tokenExpiresAt: string | null;
     authCountLastHour: number;
   };
+}
+
+export interface LocationAwarenessResult {
+  coordinates: Coordinates;
+  provinsi: string | null;
+  kabKota: string | null;
+  volcanoKrb: {
+    name: string;
+    krbLevel: number;
+    remark: string;
+  } | null;
+  volcanoAdvisory: {
+    remark: string;
+  } | null;
+  groundMovementZone: {
+    level: string;
+    description: string;
+    area: string;
+    zoneCode: string;
+  } | null;
+  earthquakeKrb: {
+    className: string;
+    description: string;
+  } | null;
+  tsunamiKrb: {
+    level: string;
+    area?: string;
+    year?: string;
+  } | null;
+  cacheHit: boolean;
+  upstreamStatus: "LIVE" | "STALE_CACHE" | "UNAVAILABLE_FALLBACK";
+  fetchedAt: string;
 }
 
 export interface GeologyApiResponse {

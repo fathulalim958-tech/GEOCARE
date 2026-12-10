@@ -11,11 +11,13 @@ import {
   X,
 } from "lucide-react";
 import { getHazardTitle, type NearestHazardAssessment } from "@/lib/geo";
-import type { Coordinates } from "@/types/geology";
+import type { Coordinates, LocationAwarenessResult } from "@/types/geology";
 
 interface CompactProximityBarProps {
   userLocation: Coordinates | null;
   assessment: NearestHazardAssessment | null;
+  krbResult: LocationAwarenessResult | null;
+  krbLoading: boolean;
   gpsLoading: boolean;
   gpsError: string | null;
   pickLocationMode: boolean;
@@ -28,6 +30,8 @@ interface CompactProximityBarProps {
 export function CompactProximityBar({
   userLocation,
   assessment,
+  krbResult,
+  krbLoading,
   gpsLoading,
   gpsError,
   pickLocationMode,
@@ -130,6 +134,64 @@ export function CompactProximityBar({
               Kota Yogyakarta (30 km)
             </button>
           </div>
+
+          {userLocation && (
+            <div className="mt-3 rounded-lg border border-slate-800 bg-tactical-canvas p-3 text-xs leading-relaxed text-tactical-secondary">
+              <div className="font-semibold text-tactical-ink">
+                Pemeriksaan Zona KRB PVMBG (Point-in-Polygon)
+              </div>
+              {krbLoading ? (
+                <p className="mt-1 text-tactical-muted">
+                  Memeriksa poligon KRB resmi untuk koordinat Anda...
+                </p>
+              ) : krbResult && krbResult.upstreamStatus !== "UNAVAILABLE_FALLBACK" ? (
+                <div className="mt-1.5 space-y-1">
+                  {(krbResult.kabKota || krbResult.provinsi) && (
+                    <p className="text-tactical-muted">
+                      Wilayah: {[krbResult.kabKota, krbResult.provinsi].filter(Boolean).join(", ")}
+                    </p>
+                  )}
+                  {krbResult.volcanoKrb && (
+                    <p className="text-alert-siagaText">
+                      KRB Gunung Api {krbResult.volcanoKrb.name}: Tingkat {krbResult.volcanoKrb.krbLevel} ({krbResult.volcanoKrb.remark})
+                    </p>
+                  )}
+                  {krbResult.volcanoAdvisory && (
+                    <p className="text-alert-waspadaText">
+                      Catatan Pemodelan: {krbResult.volcanoAdvisory.remark}
+                    </p>
+                  )}
+                  {krbResult.groundMovementZone && (
+                    <p className="text-alert-waspadaText">
+                      Kerentanan Gerakan Tanah: {krbResult.groundMovementZone.level} ({krbResult.groundMovementZone.area})
+                    </p>
+                  )}
+                  {krbResult.earthquakeKrb && (
+                    <p>
+                      KRB Gempa: {krbResult.earthquakeKrb.className}
+                    </p>
+                  )}
+                  {krbResult.tsunamiKrb && (
+                    <p className="text-sky-200">
+                      KRB Tsunami: {krbResult.tsunamiKrb.level}
+                    </p>
+                  )}
+                  {!krbResult.volcanoKrb &&
+                    !krbResult.groundMovementZone &&
+                    !krbResult.earthquakeKrb &&
+                    !krbResult.tsunamiKrb && (
+                      <p className="text-alert-normalText">
+                        Koordinat berada di luar poligon KRB terpetakan PVMBG.
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <p className="mt-1 text-tactical-muted">
+                  Layanan poligon KRB tidak tersedia sementara; jarak Haversine lokal tetap aktif.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 

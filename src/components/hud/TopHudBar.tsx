@@ -75,9 +75,13 @@ export function TopHudBar({
               <h1 className="text-base font-bold tracking-tight text-tactical-ink sm:text-lg">
                 GEOCARE
               </h1>
-              {meta.dataSourceMode === "SIMULATION_MOCK" ? (
+              {meta.upstreamStatus === "STALE_CACHE" ? (
+                <span className="rounded-md border border-alert-siagaEdge bg-alert-siagaBg px-2.5 py-0.5 text-xs font-semibold text-alert-siagaText">
+                  Cache Cadangan
+                </span>
+              ) : meta.dataSourceMode === "SIMULATION_MOCK" ? (
                 <span className="rounded-md border border-alert-waspadaEdge bg-alert-waspadaBg px-2.5 py-0.5 text-xs font-semibold text-alert-waspadaText">
-                  Simulasi Data
+                  {meta.isStaleFallback ? "Fallback Simulasi" : "Simulasi Data"}
                 </span>
               ) : (
                 <span className="rounded-md border border-alert-normalEdge bg-alert-normalBg px-2.5 py-0.5 text-xs font-semibold text-alert-normalText">

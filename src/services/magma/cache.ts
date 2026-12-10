@@ -10,7 +10,12 @@ class GeologyResponseCache {
 
   public getTtlMs(): number {
     const parsed = Number(process.env.MAGMA_CACHE_TTL_MS);
-    return Number.isFinite(parsed) && parsed >= 10_000 ? parsed : 180_000;
+    return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 180_000;
+  }
+
+  public getLocationTtlMs(): number {
+    const parsed = Number(process.env.MAGMA_LOCATION_CACHE_TTL_MS);
+    return Number.isFinite(parsed) && parsed >= 60_000 ? parsed : 60_000;
   }
 
   public getMinPollIntervalMs(): number {
@@ -53,7 +58,15 @@ class GeologyResponseCache {
       return null;
     }
     if (Date.now() >= entry.expiresAtMs) {
-      this.store.delete(key);
+      return null;
+    }
+    return entry as CacheEntry<T>;
+  }
+
+  // Returns previously cached data even after TTL expiration so upstream timeouts degrade gracefully.
+  public getStale<T>(key: string): CacheEntry<T> | null {
+    const entry = this.store.get(key);
+    if (!entry) {
       return null;
     }
     return entry as CacheEntry<T>;
@@ -68,6 +81,14 @@ class GeologyResponseCache {
       expiresAtMs: now + ttl,
     };
     this.store.set(key, entry);
+
+    if (this.store.size > 500) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey) {
+        this.store.delete(oldestKey);
+      }
+    }
+
     return entry;
   }
 }

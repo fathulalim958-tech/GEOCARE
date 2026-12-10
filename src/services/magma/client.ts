@@ -1,13 +1,28 @@
 import type {
   EarthquakeHazard,
+  EruptionNoticeSummary,
   GeologyApiResponse,
   LandslideHazard,
+  LocationAwarenessResult,
   TsunamiAdvisory,
+  VolcanoAlertLevel,
   VolcanoHazard,
+  VolcanoStatusLabel,
 } from "@/types/geology";
+import type {
+  MagmaEarthquakeItem,
+  MagmaEarthquakeResponse,
+  MagmaGroundMovementItem,
+  MagmaGroundMovementResponse,
+  MagmaLocationAwarenessResponse,
+  MagmaVolcanoVarItem,
+  MagmaVolcanoVenItem,
+  MagmaVolcanoVenResponse,
+} from "@/types/magma";
 import { geologyCache } from "./cache";
+import { magmaRequestJson } from "./http";
 import { buildMockGeologicalDataset } from "./mockData";
-import { magmaTokenManager } from "./tokenManager";
+import { getMagmaApiBaseUrl, magmaTokenManager } from "./tokenManager";
 
 interface CombinedGeologyPayload {
   volcanoes: VolcanoHazard[];
@@ -21,6 +36,312 @@ interface MagmaDataAdapter {
   fetchAll(): Promise<CombinedGeologyPayload>;
 }
 
+const VOLCANO_STATUS_LABELS: Record<VolcanoAlertLevel, VolcanoStatusLabel> = {
+  1: "Level I (Normal)",
+  2: "Level II (Waspada)",
+  3: "Level III (Siaga)",
+  4: "Level IV (Awas)",
+};
+
+const KNOWN_TERMS = [
+  "Awan Panas Guguran",
+  "Tremor Harmonik",
+  "Gempa Fase Banyak (Hybrid)",
+  "Guguran Lava Pijar",
+  "Banjir Lahar Hujan",
+  "Radius Sektoral",
+  "Lontaran Batu Pijar",
+  "Aliran Lahar",
+  "Gempa Hembusan",
+  "Gas Solfatara",
+  "Gempa Vulkanik Dalam",
+  "Gempa Kerak Dangkal",
+  "Skala MMI",
+  "Sesar Aktif",
+  "Zona Subduksi",
+  "Gempa Susulan",
+  "Titik Kumpul Vertikal",
+  "Gerakan Tanah",
+  "Retakan Tapal Kuda",
+  "Pelapukan Tuf Vulkanik",
+];
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&ndash;/gi, "-")
+    .replace(/&mdash;/gi, "-")
+    .replace(/&deg;/gi, "°")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\u2014/g, ", ");
+}
+
+function stripHtml(input: string | null | undefined): string {
+  if (!input) return "";
+  const withBreaks = input
+    .replace(/<\/(p|div|li|br|h[1-6])>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(withBreaks)
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
+function parseRecommendations(raw: string | null | undefined): string[] {
+  const cleaned = stripHtml(raw);
+  if (!cleaned) {
+    return ["Ikuti informasi dan rekomendasi resmi dari pos pengamatan PVMBG setempat."];
+  }
+
+  const normalized = cleaned
+    .replace(/^Rekomendasi\s*/i, "")
+    .replace(/\s+(?=\d+\.\s+)/g, "\n");
+
+  const lines = normalized
+    .split(/\n+/)
+    .map((line) => line.replace(/^\d+\.\s*/, "").trim())
+    .filter((line) => line.length >= 12);
+
+  return lines.length > 0 ? lines.slice(0, 5) : [cleaned];
+}
+
+function extractProvinceFromDescription(desc: string): string {
+  const match =
+    /Kab\/Kota\s+[^,]+,\s*([^,\n]+?)(?:\s+dengan\s+posisi|\s*$)/i.exec(desc);
+  if (match && match[1]) {
+    return match[1].trim();
+  }
+  return "Indonesia";
+}
+
+function extractVolcanoRadiusKm(
+  rekomendasi: string,
+  level: VolcanoAlertLevel
+): number {
+  const radiusMatch = /radius\s+(?:sekitar\s+)?(\d+(?:[.,]\d+)?)\s*km/i.exec(
+    rekomendasi
+  );
+  if (radiusMatch && radiusMatch[1]) {
+    const parsed = Number(radiusMatch[1].replace(",", "."));
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 30) {
+      return parsed;
+    }
+  }
+  if (level === 4) return 7;
+  if (level === 3) return 5;
+  if (level === 2) return 3;
+  return 1;
+}
+
+function extractSectoralWarning(rekomendasi: string): string | undefined {
+  const clean = stripHtml(rekomendasi);
+  const sectorMatch = /([^.\n]*sektor[^.\n]*\d+(?:[.,]\d+)?\s*km[^.\n]*)/i.exec(
+    clean
+  );
+  return sectorMatch?.[1]?.trim();
+}
+
+function detectTechnicalTerms(corpus: string, fallback: string[]): string[] {
+  const lower = corpus.toLowerCase();
+  const matched = KNOWN_TERMS.filter((term) => {
+    const key = term.split("(")[0].trim().toLowerCase();
+    return lower.includes(key);
+  });
+  return matched.length > 0 ? matched.slice(0, 4) : fallback;
+}
+
+function parseMagmaLocalDatetime(
+  localDatetime?: string,
+  timeZone?: string
+): string {
+  if (!localDatetime) {
+    return new Date().toISOString();
+  }
+  const offset =
+    timeZone === "WIT"
+      ? "+09:00"
+      : timeZone === "WITA"
+        ? "+08:00"
+        : "+07:00";
+  const candidate = `${localDatetime.trim().replace(" ", "T")}${offset}`;
+  const parsed = Date.parse(candidate);
+  return Number.isFinite(parsed)
+    ? new Date(parsed).toISOString()
+    : new Date().toISOString();
+}
+
+function mapVarItemToVolcanoHazard(
+  item: MagmaVolcanoVarItem,
+  latestEruptionMap: Map<string, EruptionNoticeSummary>
+): VolcanoHazard {
+  const g = item.gunung_api;
+  const lap = item.laporan_terakhir;
+  const rawLevel = Number(g.status);
+  const level = (
+    rawLevel >= 1 && rawLevel <= 4 ? rawLevel : 1
+  ) as VolcanoAlertLevel;
+
+  const rawName = (g.nama || g.code || "Gunung Api").trim();
+  const name =
+    rawName.toLowerCase().startsWith("gunung ") ||
+    rawName.toLowerCase().startsWith("g. ")
+      ? rawName
+      : `Gunung ${rawName}`;
+
+  const visualDesc = stripHtml(lap?.visual?.deskripsi);
+  const visualOther = stripHtml(lap?.visual?.lainnya);
+  const visualObservation =
+    visualDesc +
+    (visualOther && visualOther.toLowerCase() !== "nihil"
+      ? ` ${visualOther}`
+      : "") ||
+    "Pengamatan visual rutin oleh pos pengamatan PVMBG.";
+
+  const seismicList = Array.isArray(lap?.gempa?.deskripsi)
+    ? lap.gempa.deskripsi.map((s) => stripHtml(s)).filter(Boolean)
+    : [];
+  const seismicSummary =
+    seismicList.length > 0
+      ? seismicList.slice(0, 3).join(" ")
+      : "Pemantauan kegempaan vulkanik berlangsung normal sesuai laporan harian.";
+
+  const rawRec = lap?.rekomendasi || "";
+  const officialRecommendations = parseRecommendations(rawRec);
+  const exclusionRadiusKm = extractVolcanoRadiusKm(rawRec, level);
+  const sectoralWarning = extractSectoralWarning(rawRec);
+
+  const combinedText = `${visualObservation} ${seismicSummary} ${officialRecommendations.join(" ")}`;
+  const technicalTerms = detectTechnicalTerms(combinedText, [
+    "Gempa Hembusan",
+    "Gas Solfatara",
+  ]);
+
+  const parsedDate = lap?.tanggal ? Date.parse(`${lap.tanggal}T00:00:00+07:00`) : NaN;
+  const updatedAt = Number.isFinite(parsedDate)
+    ? new Date(parsedDate).toISOString()
+    : new Date().toISOString();
+
+  return {
+    id: `volc-${(g.code || rawName).toLowerCase()}`,
+    code: g.code,
+    kind: "volcano",
+    name,
+    province: extractProvinceFromDescription(stripHtml(g.deskripsi)),
+    coordinates: {
+      latitude: Number(g.koordinat?.latitude ?? 0),
+      longitude: Number(g.koordinat?.longitude ?? 0),
+    },
+    elevationMeters: Math.round(Number(g.elevation ?? 0)),
+    level,
+    statusLabel: VOLCANO_STATUS_LABELS[level],
+    exclusionRadiusKm,
+    sectoralWarning,
+    visualObservation,
+    seismicSummary,
+    officialRecommendations,
+    technicalTerms,
+    observerPost: lap?.dibuat_oleh
+      ? `Pos Pengamatan MAGMA (${lap.dibuat_oleh})`
+      : "Pos Pengamatan Gunung Api PVMBG",
+    updatedAt,
+    latestEruption: g.code ? latestEruptionMap.get(g.code) : undefined,
+    sourceUrl: item.share?.url || item.url,
+    isSimulated: false,
+  };
+}
+
+function mapEarthquakeItem(item: MagmaEarthquakeItem): EarthquakeHazard {
+  const magnitude = Number(item.magnitude ?? 0);
+  const depthKm = Number(item.kedalaman ?? 10);
+  const region = (item.kota_terdekat || item.lokasi || "Indonesia").trim();
+  const cleanTitle = `Gempa M ${magnitude.toFixed(1)} - ${region}`;
+  const cleanMechanism = stripHtml(item.deskripsi);
+  const recs = parseRecommendations(item.rekomendasi);
+
+  return {
+    id: `eq-${item.id}`,
+    kind: "earthquake",
+    title: cleanTitle,
+    region,
+    coordinates: {
+      latitude: Number(item.latitude ?? 0),
+      longitude: Number(item.longitude ?? 0),
+    },
+    magnitude,
+    depthKm,
+    tsunamiPotential: item.berpotensi_tsunami
+      ? "WASPADA_TSUNAMI"
+      : "TIDAK_BERPOTENSI",
+    feltScaleMMI: item.intensitas
+      ? stripHtml(item.intensitas)
+      : "Tidak ada catatan intensitas MMI",
+    impactRadiusKm: Math.max(10, Math.round(magnitude * 5)),
+    tectonicMechanism:
+      cleanMechanism || "Kajian geologi kejadian gempa bumi oleh PVMBG.",
+    officialRecommendations: recs,
+    technicalTerms: detectTechnicalTerms(
+      `${cleanMechanism} ${recs.join(" ")}`,
+      ["Skala MMI", "Gempa Susulan", "Sesar Aktif"]
+    ),
+    updatedAt: parseMagmaLocalDatetime(
+      item.local_datetime || item.date,
+      item.time_zone || item.zone
+    ),
+    isSimulated: false,
+  };
+}
+
+function mapGroundMovementItem(item: MagmaGroundMovementItem): LandslideHazard {
+  const desc = stripHtml(item.deskripsi);
+  const kerentanan = stripHtml(item.kerentanan);
+  const combined = `${kerentanan} ${desc}`.toLowerCase();
+
+  let susceptibilityLevel: "RENDAH" | "MENENGAH" | "TINGGI" = "MENENGAH";
+  if (combined.includes("tinggi")) {
+    susceptibilityLevel = "TINGGI";
+  } else if (combined.includes("rendah")) {
+    susceptibilityLevel = "RENDAH";
+  }
+
+  const regionParts = [
+    item.kelurahan,
+    item.kecamatan,
+    item.kabupaten_kota,
+  ].filter(Boolean);
+
+  return {
+    id: `ls-${item.id}`,
+    kind: "landslide",
+    title: stripHtml(item.judul) || "Laporan Tanggapan Gerakan Tanah PVMBG",
+    region: regionParts.join(", ") || item.provinsi || "Indonesia",
+    province: item.provinsi || "Indonesia",
+    coordinates: {
+      latitude: Number(item.latitude ?? 0),
+      longitude: Number(item.longitude ?? 0),
+    },
+    susceptibilityLevel,
+    rainfallTrigger: "Curah hujan tinggi dan kondisi kemiringan lereng",
+    impactRadiusKm: 5,
+    geologicalCondition:
+      kerentanan || desc || "Kajian tanggapan gerakan tanah oleh tim PVMBG.",
+    officialRecommendations: parseRecommendations(item.rekomendasi),
+    technicalTerms: [
+      "Gerakan Tanah",
+      "Retakan Tapal Kuda",
+      "Pelapukan Tuf Vulkanik",
+    ],
+    updatedAt:
+      item.iso_datetime ||
+      parseMagmaLocalDatetime(item.local_datetime, item.time_zone),
+    isSimulated: false,
+  };
+}
+
 class MockMagmaAdapter implements MagmaDataAdapter {
   public async fetchAll(): Promise<CombinedGeologyPayload> {
     const dataset = buildMockGeologicalDataset(new Date().toISOString());
@@ -32,57 +353,152 @@ class MockMagmaAdapter implements MagmaDataAdapter {
 }
 
 class LiveMagmaApiAdapter implements MagmaDataAdapter {
-  public async fetchAll(): Promise<CombinedGeologyPayload> {
+  private async fetchMagmaJson<T>(
+    apiPath: string,
+    allowRetry401 = true
+  ): Promise<T> {
     const token = await magmaTokenManager.getValidBearerToken();
-    const baseUrl =
-      process.env.MAGMA_BASE_URL || "https://magma.esdm.go.id/api/v1";
-    const volcanoPath =
-      process.env.MAGMA_VOLCANO_ENDPOINT || "/volcanoes/latest";
-    const eqPath =
-      process.env.MAGMA_EARTHQUAKE_ENDPOINT || "/earthquakes/latest";
-    const lsPath =
-      process.env.MAGMA_LANDSLIDE_ENDPOINT || "/landslides/latest";
+    const baseUrl = getMagmaApiBaseUrl();
 
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-    };
+    const response = await magmaRequestJson<T>(`${baseUrl}${apiPath}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      timeoutMs: 12_000,
+    });
 
-    const [volcRes, eqRes, lsRes] = await Promise.all([
-      fetch(`${baseUrl}${volcanoPath}`, { headers, cache: "no-store" }),
-      fetch(`${baseUrl}${eqPath}`, { headers, cache: "no-store" }),
-      fetch(`${baseUrl}${lsPath}`, { headers, cache: "no-store" }),
-    ]);
+    if (response.status === 401 && allowRetry401) {
+      magmaTokenManager.invalidateTokenOnUnauthorized();
+      return this.fetchMagmaJson<T>(apiPath, false);
+    }
 
-    if (!volcRes.ok || !eqRes.ok || !lsRes.ok) {
+    if (!response.ok || response.data === null) {
       throw new Error(
-        `Gagal menarik data MAGMA API (HTTP ${volcRes.status}/${eqRes.status}/${lsRes.status}).`
+        `Endpoint MAGMA ${apiPath} mengembalikan HTTP ${response.status}.`
       );
     }
 
-    const [volcJson, eqJson, lsJson] = await Promise.all([
-      volcRes.json(),
-      eqRes.json(),
-      lsRes.json(),
+    return response.data;
+  }
+
+  public async fetchAll(): Promise<CombinedGeologyPayload> {
+    const varPath = process.env.MAGMA_VOLCANO_ENDPOINT || "/api/v2/volcano/var";
+    const venPath =
+      process.env.MAGMA_ERUPTION_ENDPOINT || "/api/v2/volcano/ven?page=1";
+    const eqPath =
+      process.env.MAGMA_EARTHQUAKE_ENDPOINT ||
+      "/api/v2/earthquake-tsunami?page=1";
+    const lsPath =
+      process.env.MAGMA_LANDSLIDE_ENDPOINT || "/api/v2/ground-movement?page=1";
+
+    const [varRes, venRes, eqRes, lsRes] = await Promise.allSettled([
+      this.fetchMagmaJson<MagmaVolcanoVarItem[]>(varPath),
+      this.fetchMagmaJson<MagmaVolcanoVenResponse>(venPath),
+      this.fetchMagmaJson<MagmaEarthquakeResponse>(eqPath),
+      this.fetchMagmaJson<MagmaGroundMovementResponse>(lsPath),
     ]);
 
+    if (
+      varRes.status === "rejected" &&
+      eqRes.status === "rejected" &&
+      lsRes.status === "rejected"
+    ) {
+      const reason =
+        varRes.reason instanceof Error
+          ? varRes.reason.message
+          : "Seluruh endpoint MAGMA Open API v2 gagal dijangkau.";
+      throw new Error(reason);
+    }
+
+    const latestEruptionMap = new Map<string, EruptionNoticeSummary>();
+    if (venRes.status === "fulfilled" && Array.isArray(venRes.value?.data)) {
+      venRes.value.data.forEach((ven: MagmaVolcanoVenItem) => {
+        if (ven.code_ga && !latestEruptionMap.has(ven.code_ga)) {
+          latestEruptionMap.set(ven.code_ga, {
+            id: ven.id,
+            localDatetime: ven.local_datetime,
+            timeZone: ven.time_zone,
+            visualDescription: stripHtml(ven.deskripsi?.visual),
+            instrumentalDescription: stripHtml(ven.deskripsi?.instrumental),
+            photoUrl: ven.foto,
+          });
+        }
+      });
+    }
+
+    const rawVars =
+      varRes.status === "fulfilled" && Array.isArray(varRes.value)
+        ? varRes.value
+        : [];
+    const volcanoes = rawVars
+      .filter(
+        (v) =>
+          v?.gunung_api &&
+          Number.isFinite(Number(v.gunung_api.koordinat?.latitude)) &&
+          Number.isFinite(Number(v.gunung_api.koordinat?.longitude))
+      )
+      .map((v) => mapVarItemToVolcanoHazard(v, latestEruptionMap))
+      .sort((a, b) => {
+        if (b.level !== a.level) return b.level - a.level;
+        const aHasVen = a.latestEruption ? 1 : 0;
+        const bHasVen = b.latestEruption ? 1 : 0;
+        if (bHasVen !== aHasVen) return bHasVen - aHasVen;
+        return a.name.localeCompare(b.name, "id");
+      });
+
+    const rawEqs =
+      eqRes.status === "fulfilled" && Array.isArray(eqRes.value?.data)
+        ? eqRes.value.data
+        : [];
+    const earthquakes = rawEqs
+      .filter(
+        (e) =>
+          Number.isFinite(Number(e.latitude)) &&
+          Number.isFinite(Number(e.longitude))
+      )
+      .map(mapEarthquakeItem);
+
+    const tsunamis: TsunamiAdvisory[] = earthquakes
+      .filter((eq) => eq.tsunamiPotential === "WASPADA_TSUNAMI")
+      .map((eq) => ({
+        id: `tsu-${eq.id}`,
+        kind: "tsunami",
+        title: `Peringatan Potensi Tsunami: ${eq.region}`,
+        sourceEarthquakeId: eq.id,
+        coastalZones: [eq.region],
+        coordinates: eq.coordinates,
+        advisoryLevel: "WASPADA",
+        impactRadiusKm: Math.max(25, eq.impactRadiusKm),
+        officialRecommendations: eq.officialRecommendations,
+        technicalTerms: ["Zona Subduksi", "Titik Kumpul Vertikal"],
+        updatedAt: eq.updatedAt,
+        isSimulated: false,
+      }));
+
+    const rawLs =
+      lsRes.status === "fulfilled" && Array.isArray(lsRes.value?.data)
+        ? lsRes.value.data
+        : [];
+    const landslides = rawLs
+      .filter(
+        (l) =>
+          Number.isFinite(Number(l.latitude)) &&
+          Number.isFinite(Number(l.longitude))
+      )
+      .map(mapGroundMovementItem);
+
     return {
-      volcanoes: Array.isArray(volcJson?.data)
-        ? (volcJson.data as VolcanoHazard[])
-        : [],
-      earthquakes: Array.isArray(eqJson?.data)
-        ? (eqJson.data as EarthquakeHazard[])
-        : [],
-      tsunamis: [] as TsunamiAdvisory[],
-      landslides: Array.isArray(lsJson?.data)
-        ? (lsJson.data as LandslideHazard[])
-        : [],
+      volcanoes,
+      earthquakes,
+      tsunamis,
+      landslides,
       dataSourceMode: "LIVE_MAGMA_API",
     };
   }
 }
 
-const CACHE_KEY = "magma:combined-geology:v1";
+const CACHE_KEY = "magma:combined-geology:v2";
 
 export class MagmaService {
   private getAdapter(): MagmaDataAdapter {
@@ -93,6 +509,7 @@ export class MagmaService {
   public async getCombinedGeology(): Promise<GeologyApiResponse> {
     const now = Date.now();
     const ttlMs = geologyCache.getTtlMs();
+    const useMock = process.env.USE_MOCK_MAGMA !== "false";
     const cached = geologyCache.get<CombinedGeologyPayload>(CACHE_KEY);
 
     if (cached) {
@@ -111,6 +528,11 @@ export class MagmaService {
           ttlSeconds: Math.floor(ttlMs / 1000),
           cacheHit: true,
           dataSourceMode: cached.data.dataSourceMode,
+          upstreamStatus:
+            cached.data.dataSourceMode === "LIVE_MAGMA_API"
+              ? "LIVE"
+              : "SIMULATION",
+          isStaleFallback: false,
           attributionSource: "MAGMA Indonesia, PVMBG",
           disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG",
           tokenStatus: magmaTokenManager.getStatus(),
@@ -118,26 +540,192 @@ export class MagmaService {
       };
     }
 
-    const freshPayload = await this.getAdapter().fetchAll();
-    const stored = geologyCache.set(CACHE_KEY, freshPayload, ttlMs);
+    try {
+      const freshPayload = await this.getAdapter().fetchAll();
+      const stored = geologyCache.set(CACHE_KEY, freshPayload, ttlMs);
 
-    return {
-      volcanoes: stored.data.volcanoes,
-      earthquakes: stored.data.earthquakes,
-      tsunamis: stored.data.tsunamis,
-      landslides: stored.data.landslides,
-      meta: {
-        fetchedAt: new Date(stored.fetchedAtMs).toISOString(),
-        expiresAt: new Date(stored.expiresAtMs).toISOString(),
-        cacheAgeSeconds: 0,
-        ttlSeconds: Math.floor(ttlMs / 1000),
+      return {
+        volcanoes: stored.data.volcanoes,
+        earthquakes: stored.data.earthquakes,
+        tsunamis: stored.data.tsunamis,
+        landslides: stored.data.landslides,
+        meta: {
+          fetchedAt: new Date(stored.fetchedAtMs).toISOString(),
+          expiresAt: new Date(stored.expiresAtMs).toISOString(),
+          cacheAgeSeconds: 0,
+          ttlSeconds: Math.floor(ttlMs / 1000),
+          cacheHit: false,
+          dataSourceMode: stored.data.dataSourceMode,
+          upstreamStatus: useMock ? "SIMULATION" : "LIVE",
+          isStaleFallback: false,
+          attributionSource: "MAGMA Indonesia, PVMBG",
+          disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG",
+          tokenStatus: magmaTokenManager.getStatus(),
+        },
+      };
+    } catch {
+      const stale = geologyCache.getStale<CombinedGeologyPayload>(CACHE_KEY);
+      if (stale) {
+        return {
+          volcanoes: stale.data.volcanoes,
+          earthquakes: stale.data.earthquakes,
+          tsunamis: stale.data.tsunamis,
+          landslides: stale.data.landslides,
+          meta: {
+            fetchedAt: new Date(stale.fetchedAtMs).toISOString(),
+            expiresAt: new Date(stale.expiresAtMs).toISOString(),
+            cacheAgeSeconds: Math.max(
+              0,
+              Math.floor((now - stale.fetchedAtMs) / 1000)
+            ),
+            ttlSeconds: Math.floor(ttlMs / 1000),
+            cacheHit: true,
+            dataSourceMode: stale.data.dataSourceMode,
+            upstreamStatus: "STALE_CACHE",
+            isStaleFallback: true,
+            attributionSource: "MAGMA Indonesia, PVMBG",
+            disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG",
+            tokenStatus: magmaTokenManager.getStatus(),
+          },
+        };
+      }
+
+      const fallbackMock = await new MockMagmaAdapter().fetchAll();
+      return {
+        volcanoes: fallbackMock.volcanoes,
+        earthquakes: fallbackMock.earthquakes,
+        tsunamis: fallbackMock.tsunamis,
+        landslides: fallbackMock.landslides,
+        meta: {
+          fetchedAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + 60_000).toISOString(),
+          cacheAgeSeconds: 0,
+          ttlSeconds: Math.floor(ttlMs / 1000),
+          cacheHit: false,
+          dataSourceMode: "SIMULATION_MOCK",
+          upstreamStatus: "MOCK_FALLBACK",
+          isStaleFallback: true,
+          attributionSource: "MAGMA Indonesia, PVMBG",
+          disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG",
+          tokenStatus: magmaTokenManager.getStatus(),
+        },
+      };
+    }
+  }
+
+  // Server-side proxy for public KRB Point-in-Polygon lookup (no Bearer token, 60s cache by 3-decimal coords).
+  public async getLocationAwareness(
+    lat: number,
+    lng: number
+  ): Promise<LocationAwarenessResult> {
+    const latRounded = Number(lat.toFixed(3));
+    const lngRounded = Number(lng.toFixed(3));
+    const cacheKey = `magma:location:${latRounded.toFixed(3)}:${lngRounded.toFixed(3)}`;
+    const ttlMs = geologyCache.getLocationTtlMs();
+
+    const cached = geologyCache.get<LocationAwarenessResult>(cacheKey);
+    if (cached) {
+      return {
+        ...cached.data,
+        cacheHit: true,
+      };
+    }
+
+    const baseUrl = getMagmaApiBaseUrl();
+    const query = new URLSearchParams({
+      lat: latRounded.toFixed(3),
+      lng: lngRounded.toFixed(3),
+    });
+
+    try {
+      const response = await magmaRequestJson<MagmaLocationAwarenessResponse>(
+        `${baseUrl}/api/public/geohazard/my-location?${query.toString()}`,
+        {
+          method: "GET",
+          timeoutMs: 8_000,
+        }
+      );
+
+      if (!response.ok || !response.data) {
+        throw new Error(
+          `Endpoint my-location mengembalikan HTTP ${response.status}.`
+        );
+      }
+
+      const json = response.data;
+      const d = json.data;
+
+      const mapped: LocationAwarenessResult = {
+        coordinates: { latitude: latRounded, longitude: lngRounded },
+        provinsi: d?.provinsi ?? null,
+        kabKota: d?.kab_kota ?? null,
+        volcanoKrb: d?.volcano
+          ? {
+              name: d.volcano.namobj,
+              krbLevel: Number(d.volcano.indga ?? 1),
+              remark: d.volcano.remark,
+            }
+          : null,
+        volcanoAdvisory: d?.volcano_advisory
+          ? {
+              remark: d.volcano_advisory.remark,
+            }
+          : null,
+        groundMovementZone: d?.ground_movement
+          ? {
+              level: d.ground_movement.unsur,
+              description: d.ground_movement.keterangan,
+              area: d.ground_movement.wilayah,
+              zoneCode: d.ground_movement.zona,
+            }
+          : null,
+        earthquakeKrb: d?.earthquake
+          ? {
+              className: d.earthquake.kelas,
+              description: d.earthquake.namobj,
+            }
+          : null,
+        tsunamiKrb: d?.tsunami
+          ? {
+              level: d.tsunami.unsur,
+              area: d.tsunami.wilayah,
+              year:
+                d.tsunami.tahun !== undefined
+                  ? String(d.tsunami.tahun)
+                  : undefined,
+            }
+          : null,
         cacheHit: false,
-        dataSourceMode: stored.data.dataSourceMode,
-        attributionSource: "MAGMA Indonesia, PVMBG",
-        disclaimer: "Aplikasi ini bukan kanal peringatan resmi PVMBG",
-        tokenStatus: magmaTokenManager.getStatus(),
-      },
-    };
+        upstreamStatus: "LIVE",
+        fetchedAt: new Date().toISOString(),
+      };
+
+      geologyCache.set(cacheKey, mapped, ttlMs);
+      return mapped;
+    } catch {
+      const stale = geologyCache.getStale<LocationAwarenessResult>(cacheKey);
+      if (stale) {
+        return {
+          ...stale.data,
+          cacheHit: true,
+          upstreamStatus: "STALE_CACHE",
+        };
+      }
+
+      return {
+        coordinates: { latitude: latRounded, longitude: lngRounded },
+        provinsi: null,
+        kabKota: null,
+        volcanoKrb: null,
+        volcanoAdvisory: null,
+        groundMovementZone: null,
+        earthquakeKrb: null,
+        tsunamiKrb: null,
+        cacheHit: false,
+        upstreamStatus: "UNAVAILABLE_FALLBACK",
+        fetchedAt: new Date().toISOString(),
+      };
+    }
   }
 }
 
