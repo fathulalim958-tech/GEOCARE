@@ -3,7 +3,9 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   ChevronUp,
+  Copy,
   Crosshair,
   LocateFixed,
   ShieldAlert,
@@ -41,6 +43,49 @@ export function CompactProximityBar({
   onClearLocation,
 }: CompactProximityBarProps) {
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [auditCopied, setAuditCopied] = useState(false);
+
+  const handleCopyAuditSummary = async () => {
+    if (!userLocation || !krbResult) return;
+    const region =
+      [krbResult.kabKota, krbResult.provinsi].filter(Boolean).join(", ") ||
+      "Indonesia";
+    const volcanoText = krbResult.volcanoKrb
+      ? `${krbResult.volcanoKrb.name} (Tingkat ${krbResult.volcanoKrb.krbLevel})`
+      : "Di luar KRB";
+    const landslideText = krbResult.groundMovementZone
+      ? `${krbResult.groundMovementZone.level} (${krbResult.groundMovementZone.area})`
+      : "Di luar zona";
+    const quakeText = krbResult.earthquakeKrb
+      ? krbResult.earthquakeKrb.className
+      : "Di luar KRB";
+    const tsunamiText = krbResult.tsunamiKrb
+      ? krbResult.tsunamiKrb.level
+      : "Di luar KRB";
+
+    const lines = [
+      `AUDIT RISIKO LOKASI GEOCARE (PVMBG)`,
+      `Koordinat: ${userLocation.latitude.toFixed(5)}, ${userLocation.longitude.toFixed(5)}`,
+      `Wilayah: ${region}`,
+      `- KRB Gunung Api: ${volcanoText}`,
+      `- Zona Gerakan Tanah: ${landslideText}`,
+      `- KRB Gempa Bumi: ${quakeText}`,
+      `- KRB Tsunami: ${tsunamiText}`,
+    ];
+    if (assessment) {
+      lines.push(
+        `- Bahaya Terdekat: ${getHazardTitle(assessment.hazard)} (${assessment.distanceKm.toFixed(1)} km)`
+      );
+    }
+
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setAuditCopied(true);
+      setTimeout(() => setAuditCopied(false), 2000);
+    } catch {
+      // Ignore clipboard errors in restricted contexts
+    }
+  };
 
   useEffect(() => {
     if (!presetsOpen) return;
@@ -137,53 +182,105 @@ export function CompactProximityBar({
 
           {userLocation && (
             <div className="mt-3 rounded-lg border border-slate-800 bg-tactical-canvas p-3 text-xs leading-relaxed text-tactical-secondary">
-              <div className="font-semibold text-tactical-ink">
-                Pemeriksaan Zona KRB PVMBG (Point-in-Polygon)
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-tactical-ink">
+                  Audit Risiko Lokasi (Site Risk Screener)
+                </div>
+                {krbResult && krbResult.upstreamStatus !== "UNAVAILABLE_FALLBACK" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAuditSummary()}
+                    className="inline-flex items-center gap-1 rounded-md border border-tactical-border bg-tactical-panel px-2 py-1 text-[11px] font-medium text-tactical-ink hover:bg-tactical-elevated"
+                    aria-label="Salin ringkasan audit risiko lokasi"
+                  >
+                    {auditCopied ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        <span>Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3 text-tactical-accent" aria-hidden="true" />
+                        <span>Salin Audit</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
               {krbLoading ? (
                 <p className="mt-1 text-tactical-muted">
                   Memeriksa poligon KRB resmi untuk koordinat Anda...
                 </p>
               ) : krbResult && krbResult.upstreamStatus !== "UNAVAILABLE_FALLBACK" ? (
-                <div className="mt-1.5 space-y-1">
+                <div className="mt-1.5 space-y-1.5">
                   {(krbResult.kabKota || krbResult.provinsi) && (
                     <p className="text-tactical-muted">
                       Wilayah: {[krbResult.kabKota, krbResult.provinsi].filter(Boolean).join(", ")}
                     </p>
                   )}
-                  {krbResult.volcanoKrb && (
-                    <p className="text-alert-siagaText">
-                      KRB Gunung Api {krbResult.volcanoKrb.name}: Tingkat {krbResult.volcanoKrb.krbLevel} ({krbResult.volcanoKrb.remark})
-                    </p>
-                  )}
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div
+                      className={`rounded-md border px-2 py-1 ${
+                        krbResult.volcanoKrb
+                          ? "border-alert-siagaEdge/60 bg-alert-siagaBg/40 text-alert-siagaText"
+                          : "border-slate-700/80 bg-tactical-panel/70 text-tactical-muted"
+                      }`}
+                    >
+                      <span className="block font-semibold">KRB Gunung Api</span>
+                      <span className="truncate block">
+                        {krbResult.volcanoKrb
+                          ? `Tk. ${krbResult.volcanoKrb.krbLevel} (${krbResult.volcanoKrb.name})`
+                          : "Di luar KRB"}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-md border px-2 py-1 ${
+                        krbResult.groundMovementZone
+                          ? "border-alert-waspadaEdge/60 bg-alert-waspadaBg/40 text-alert-waspadaText"
+                          : "border-slate-700/80 bg-tactical-panel/70 text-tactical-muted"
+                      }`}
+                    >
+                      <span className="block font-semibold">Gerakan Tanah</span>
+                      <span className="truncate block">
+                        {krbResult.groundMovementZone
+                          ? krbResult.groundMovementZone.level
+                          : "Di luar zona"}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-md border px-2 py-1 ${
+                        krbResult.earthquakeKrb
+                          ? "border-alert-siagaEdge/60 bg-alert-siagaBg/40 text-alert-siagaText"
+                          : "border-slate-700/80 bg-tactical-panel/70 text-tactical-muted"
+                      }`}
+                    >
+                      <span className="block font-semibold">KRB Gempa</span>
+                      <span className="truncate block">
+                        {krbResult.earthquakeKrb
+                          ? krbResult.earthquakeKrb.className
+                          : "Di luar KRB"}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-md border px-2 py-1 ${
+                        krbResult.tsunamiKrb
+                          ? "border-sky-500/60 bg-sky-950/50 text-sky-200"
+                          : "border-slate-700/80 bg-tactical-panel/70 text-tactical-muted"
+                      }`}
+                    >
+                      <span className="block font-semibold">KRB Tsunami</span>
+                      <span className="truncate block">
+                        {krbResult.tsunamiKrb
+                          ? krbResult.tsunamiKrb.level
+                          : "Di luar KRB"}
+                      </span>
+                    </div>
+                  </div>
                   {krbResult.volcanoAdvisory && (
                     <p className="text-alert-waspadaText">
                       Catatan Pemodelan: {krbResult.volcanoAdvisory.remark}
                     </p>
                   )}
-                  {krbResult.groundMovementZone && (
-                    <p className="text-alert-waspadaText">
-                      Kerentanan Gerakan Tanah: {krbResult.groundMovementZone.level} ({krbResult.groundMovementZone.area})
-                    </p>
-                  )}
-                  {krbResult.earthquakeKrb && (
-                    <p>
-                      KRB Gempa: {krbResult.earthquakeKrb.className}
-                    </p>
-                  )}
-                  {krbResult.tsunamiKrb && (
-                    <p className="text-sky-200">
-                      KRB Tsunami: {krbResult.tsunamiKrb.level}
-                    </p>
-                  )}
-                  {!krbResult.volcanoKrb &&
-                    !krbResult.groundMovementZone &&
-                    !krbResult.earthquakeKrb &&
-                    !krbResult.tsunamiKrb && (
-                      <p className="text-alert-normalText">
-                        Koordinat berada di luar poligon KRB terpetakan PVMBG.
-                      </p>
-                    )}
                 </div>
               ) : (
                 <p className="mt-1 text-tactical-muted">

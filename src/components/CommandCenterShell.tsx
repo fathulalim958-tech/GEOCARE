@@ -9,7 +9,9 @@ import { UserGuideModal } from "@/components/hud/UserGuideModal";
 import { CompactProximityBar } from "@/components/map/CompactProximityBar";
 import {
   GeologicalMapCanvas,
+  PVMBG_WMS_LAYERS,
   type BasemapStyleId,
+  type WmsLayerId,
 } from "@/components/map/GeologicalMapCanvas";
 import { MapLegend } from "@/components/map/MapLegend";
 import {
@@ -76,6 +78,7 @@ export function CommandCenterShell({
 
   const [is3DView, setIs3DView] = useState<boolean>(true);
   const [basemap, setBasemap] = useState<BasemapStyleId>("openfreemap-dark");
+  const [activeWmsLayer, setActiveWmsLayer] = useState<WmsLayerId | null>(null);
   const [motionPaused, setMotionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
@@ -307,6 +310,7 @@ export function CommandCenterShell({
             nearestAssessment={nearestAssessment}
             is3DView={is3DView}
             basemap={basemap}
+            activeWmsLayer={activeWmsLayer}
             pickLocationMode={pickLocationMode}
             motionPaused={motionPaused}
             onSelectHazard={handleSelectHazard}
@@ -314,9 +318,34 @@ export function CommandCenterShell({
             onMapPickLocation={handleApplyLocation}
           />
 
-          {/* Collapsible MapLegend docked at bottom-left of open map canvas (above bottom location bar) */}
-          <div className="absolute bottom-3 left-3 z-20 xl:bottom-[78px] xl:left-[368px]">
-            <MapLegend />
+          {/* Collapsible MapLegend + Peta KRB Resmi PVMBG WMS overlay toggle */}
+          <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 xl:bottom-[78px] xl:left-[368px]">
+            <MapLegend activeWmsLayer={activeWmsLayer} />
+            <div className="flex items-center gap-1.5 rounded-xl border border-tactical-border bg-tactical-panel/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
+              <label
+                htmlFor="pvmbg-wms-select"
+                className="text-[11.5px] font-semibold text-tactical-secondary"
+              >
+                Peta KRB Resmi PVMBG
+              </label>
+              <select
+                id="pvmbg-wms-select"
+                value={activeWmsLayer ?? ""}
+                onChange={(e) =>
+                  setActiveWmsLayer(
+                    e.target.value ? (e.target.value as WmsLayerId) : null
+                  )
+                }
+                className="min-h-[32px] rounded-lg border border-slate-700 bg-tactical-canvas px-2 py-1 text-[12px] font-medium text-tactical-ink focus:border-tactical-accent focus:outline-none"
+              >
+                <option value="">Nonaktif</option>
+                {PVMBG_WMS_LAYERS.map((layer) => (
+                  <option key={layer.id} value={layer.id}>
+                    {layer.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 

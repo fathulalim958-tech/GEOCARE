@@ -20,6 +20,24 @@ export type BasemapStyleId =
   | "esri-world-topo"
   | "osm-standard";
 
+export type WmsLayerId =
+  | "pmbgi:krb_tsunami_indonesia"
+  | "stakeholder_pvmbg:Jabar_Zonasi";
+
+export const PVMBG_WMS_LAYERS: { id: WmsLayerId; label: string }[] = [
+  {
+    id: "pmbgi:krb_tsunami_indonesia",
+    label: "KRB Tsunami Indonesia",
+  },
+  {
+    id: "stakeholder_pvmbg:Jabar_Zonasi",
+    label: "Zonasi Geologi Jawa Barat",
+  },
+];
+
+const WMS_SOURCE_ID = "pvmbg-wms-source";
+const WMS_LAYER_ID = "pvmbg-wms-layer";
+
 interface GeologicalMapCanvasProps {
   hazards: GeologicalHazard[];
   reports: CommunityReport[];
@@ -29,6 +47,7 @@ interface GeologicalMapCanvasProps {
   nearestAssessment: NearestHazardAssessment | null;
   is3DView: boolean;
   basemap: BasemapStyleId;
+  activeWmsLayer: WmsLayerId | null;
   pickLocationMode: boolean;
   motionPaused: boolean;
   onSelectHazard: (hazard: GeologicalHazard) => void;
@@ -172,6 +191,7 @@ export function GeologicalMapCanvas({
   nearestAssessment,
   is3DView,
   basemap,
+  activeWmsLayer,
   pickLocationMode,
   motionPaused,
   onSelectHazard,
@@ -610,6 +630,41 @@ export function GeologicalMapCanvas({
       });
     }
   }, [styleRevision, selectedHazard, userLocation, nearestAssessment]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+
+    if (map.getLayer(WMS_LAYER_ID)) {
+      map.removeLayer(WMS_LAYER_ID);
+    }
+    if (map.getSource(WMS_SOURCE_ID)) {
+      map.removeSource(WMS_SOURCE_ID);
+    }
+
+    if (!activeWmsLayer) return;
+
+    const tileUrl = `/api/magma/wms?service=WMS&request=GetMap&version=1.1.1&tiled=true&layers=${encodeURIComponent(
+      activeWmsLayer
+    )}&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}`;
+
+    map.addSource(WMS_SOURCE_ID, {
+      type: "raster",
+      tiles: [tileUrl],
+      tileSize: 256,
+      minzoom: 7,
+    });
+
+    map.addLayer({
+      id: WMS_LAYER_ID,
+      type: "raster",
+      source: WMS_SOURCE_ID,
+      minzoom: 7,
+      paint: {
+        "raster-opacity": 0.72,
+      },
+    });
+  }, [activeWmsLayer, styleRevision]);
 
   return (
     <div className="geocare-map-shell relative h-full w-full bg-tactical-canvas">

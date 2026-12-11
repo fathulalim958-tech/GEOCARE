@@ -2,6 +2,10 @@
 
 import React, { useEffect, useState } from "react";
 import { ChevronDown, Info, X } from "lucide-react";
+import {
+  PVMBG_WMS_LAYERS,
+  type WmsLayerId,
+} from "@/components/map/GeologicalMapCanvas";
 
 const LEGEND_ITEMS = [
   {
@@ -51,8 +55,13 @@ const LEGEND_ITEMS = [
   },
 ];
 
-export function MapLegend() {
+interface MapLegendProps {
+  activeWmsLayer?: WmsLayerId | null;
+}
+
+export function MapLegend({ activeWmsLayer = null }: MapLegendProps) {
   const [open, setOpen] = useState(false);
+  const activeWmsMeta = PVMBG_WMS_LAYERS.find((l) => l.id === activeWmsLayer);
 
   useEffect(() => {
     if (!open) return;
@@ -102,6 +111,23 @@ export function MapLegend() {
               </li>
             ))}
           </ul>
+
+          {activeWmsLayer && (
+            <div className="mt-3 border-t border-slate-800 pt-2.5">
+              <p className="mb-1.5 text-[11.5px] font-semibold uppercase tracking-wide text-tactical-accent">
+                Legenda Resmi PVMBG: {activeWmsMeta?.label ?? activeWmsLayer}
+              </p>
+              <div className="rounded-lg border border-slate-700/80 bg-white/95 p-2">
+                <img
+                  src={`/api/magma/wms?service=WMS&version=1.1.1&request=GetLegendGraphic&layer=${encodeURIComponent(
+                    activeWmsLayer
+                  )}&format=image/png`}
+                  alt={`Legenda resmi ${activeWmsMeta?.label ?? activeWmsLayer}`}
+                  className="max-h-44 w-auto object-contain"
+                />
+              </div>
+            </div>
+          )}
         </div>
       )}
 
