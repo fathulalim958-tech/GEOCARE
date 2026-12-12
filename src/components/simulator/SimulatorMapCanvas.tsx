@@ -11,6 +11,7 @@ import {
   TERRARIUM_DEM_TILE_URL,
   TOPO_REFERENCE_OVERLAY_URL,
 } from "@/components/map/hypsometricProtocol";
+import { WindFlowOverlay } from "@/components/map/WindFlowOverlay";
 import type { Coordinates } from "@/types/geology";
 
 export type SimulatorBasemap = "topo" | "street";
@@ -95,6 +96,8 @@ interface SimulatorMapCanvasProps {
   onChangeBasemap?: (basemap: SimulatorBasemap) => void;
   showZones: boolean;
   showFacilities: boolean;
+  showWind?: boolean;
+  onToggleWind?: () => void;
   facilities: SimulatorMapFacility[];
   isVolcano: boolean;
 }
@@ -117,6 +120,8 @@ export function SimulatorMapCanvas({
   onChangeBasemap,
   showZones,
   showFacilities,
+  showWind = false,
+  onToggleWind,
   facilities,
   isVolcano,
 }: SimulatorMapCanvasProps) {
@@ -530,36 +535,60 @@ export function SimulatorMapCanvas({
         className="h-full w-full"
         aria-label={`Peta ${basemap === "topo" ? "topografi" : "jalan"} simulasi dampak bencana GEoCARE`}
       />
-      {onChangeBasemap && (
-        <div
-          className="absolute right-3 top-3 z-10 inline-flex overflow-hidden rounded-lg border border-slate-700/80 bg-[#0B1120]/90 p-0.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm"
-          role="group"
-          aria-label="Pilih peta dasar simulasi"
-        >
-          <button
-            type="button"
-            onClick={() => onChangeBasemap("topo")}
-            aria-pressed={basemap === "topo"}
-            className={`rounded-md px-2.5 py-1 transition-colors ${
-              basemap === "topo"
-                ? "bg-emerald-600/90 text-white"
-                : "text-slate-300 hover:bg-slate-800 hover:text-white"
-            }`}
-          >
-            Topografi
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeBasemap("street")}
-            aria-pressed={basemap === "street"}
-            className={`rounded-md px-2.5 py-1 transition-colors ${
-              basemap === "street"
-                ? "bg-emerald-600/90 text-white"
-                : "text-slate-300 hover:bg-slate-800 hover:text-white"
-            }`}
-          >
-            Peta Jalan
-          </button>
+      <WindFlowOverlay
+        map={mapRef.current}
+        enabled={showWind && styleRevision > 0}
+        mode="point"
+        focusCoords={center}
+      />
+      {(onChangeBasemap || onToggleWind) && (
+        <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+          {onToggleWind && (
+            <button
+              type="button"
+              onClick={onToggleWind}
+              aria-pressed={showWind}
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition-colors ${
+                showWind
+                  ? "border-sky-400/80 bg-sky-950/85 text-sky-200 hover:bg-sky-900"
+                  : "border-slate-700/80 bg-[#0B1120]/90 text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
+            >
+              {showWind ? "Angin: ON" : "Angin: OFF"}
+            </button>
+          )}
+          {onChangeBasemap && (
+            <div
+              className="inline-flex overflow-hidden rounded-lg border border-slate-700/80 bg-[#0B1120]/90 p-0.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm"
+              role="group"
+              aria-label="Pilih peta dasar simulasi"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeBasemap("topo")}
+                aria-pressed={basemap === "topo"}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  basemap === "topo"
+                    ? "bg-emerald-600/90 text-white"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                Topografi
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeBasemap("street")}
+                aria-pressed={basemap === "street"}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  basemap === "street"
+                    ? "bg-emerald-600/90 text-white"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                Peta Jalan
+              </button>
+            </div>
+          )}
         </div>
       )}
       {/* Collapsible Interactive Elevation & Zone Legend */}

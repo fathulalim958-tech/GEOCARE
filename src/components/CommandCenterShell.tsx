@@ -5,10 +5,10 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
-  Layers,
   ListFilter,
   Map as MapIcon,
   Sparkles,
+  Wind,
 } from "lucide-react";
 import {
   assessNearestHazard,
@@ -94,6 +94,7 @@ export function CommandCenterShell({
   const [basemap, setBasemap] = useState<BasemapStyleId>("osm-standard");
   const [activeWmsLayer, setActiveWmsLayer] = useState<WmsLayerId | null>(null);
   const [showHazardZones, setShowHazardZones] = useState<boolean>(true);
+  const [showWindLayer, setShowWindLayer] = useState<boolean>(false);
   const [motionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
   const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
@@ -486,6 +487,7 @@ export function CommandCenterShell({
             basemap={basemap}
             activeWmsLayer={activeWmsLayer}
             showHazardZones={showHazardZones}
+            showWindLayer={showWindLayer}
             pickLocationMode={pickLocationMode}
             motionPaused={motionPaused}
             onSelectHazard={handleSelectHazard}
@@ -494,7 +496,7 @@ export function CommandCenterShell({
             onMapPickLocation={handleApplyLocation}
           />
 
-          {/* Collapsible MapLegend + Area Bahaya Toggle */}
+          {/* Collapsible MapLegend + Arah Angin Toggle */}
           <div
             className={`absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 lg:bottom-[76px] ${
               leftSidebarOpen ? "lg:left-[348px] xl:left-[368px]" : "lg:left-3"
@@ -503,16 +505,16 @@ export function CommandCenterShell({
             <MapLegend activeWmsLayer={activeWmsLayer} />
             <button
               type="button"
-              onClick={() => setShowHazardZones((prev) => !prev)}
-              aria-pressed={showHazardZones}
+              onClick={() => setShowWindLayer((prev) => !prev)}
+              aria-pressed={showWindLayer}
               className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-[13px] font-semibold shadow-xl transition-colors ${
-                showHazardZones
-                  ? "border-tactical-accent/70 bg-tactical-panel text-tactical-accent hover:bg-tactical-elevated"
+                showWindLayer
+                  ? "border-sky-400/80 bg-tactical-panel text-sky-300 hover:bg-tactical-elevated"
                   : "border-tactical-border bg-tactical-panel text-tactical-muted hover:bg-tactical-elevated hover:text-tactical-ink"
               }`}
             >
-              <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Area Bahaya</span>
+              <Wind className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Arah Angin</span>
             </button>
           </div>
         </div>

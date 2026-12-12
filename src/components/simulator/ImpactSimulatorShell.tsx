@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -9,12 +9,14 @@ import {
   Compass,
   Eye,
   Layers,
-  Lock,
+  Navigation,
   Play,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Wind,
 } from "lucide-react";
 import { GeocareLogo } from "@/components/brand/GeocareLogo";
 import {
@@ -40,17 +42,33 @@ const DIRECTION_LABEL_MAP: Record<SimulatorDirectionSector, string> = {
   NW: "Barat Laut (315°)",
 };
 
-const COMPASS_GRID: { id: SimulatorDirectionSector; short: string; label: string }[] = [
-  { id: "NW", short: "BL", label: "Barat Laut" },
-  { id: "N", short: "U", label: "Utara" },
-  { id: "NE", short: "TL", label: "Timur Laut" },
-  { id: "W", short: "B", label: "Barat" },
-  { id: "ALL", short: "360°", label: "Semua Arah" },
-  { id: "E", short: "T", label: "Timur" },
-  { id: "SW", short: "BD", label: "Barat Daya" },
-  { id: "S", short: "S", label: "Selatan" },
-  { id: "SE", short: "TG", label: "Tenggara" },
+const COMPASS_ORDER: Exclude<SimulatorDirectionSector, "ALL">[] = [
+  "N",
+  "NE",
+  "E",
+  "SE",
+  "S",
+  "SW",
+  "W",
+  "NW",
 ];
+
+function bearingToDirectionSector(
+  deg: number
+): Exclude<SimulatorDirectionSector, "ALL"> {
+  const idx = Math.round(((deg % 360) + 360) / 45) % 8;
+  return COMPASS_ORDER[idx];
+}
+
+interface LiveWindInfo {
+  speedKmh: number;
+  fromDeg: number;
+  toDeg: number;
+  fromLabel: string;
+  toLabel: string;
+  gustsKmh: number | null;
+  time: string;
+}
 
 interface AnalysisResult {
   modelAvailable: boolean;
@@ -178,12 +196,70 @@ export function ImpactSimulatorShell({
   const [basemap, setBasemap] = useState<SimulatorBasemap>("topo");
   const [showZones, setShowZones] = useState(true);
   const [showFacilities, setShowFacilities] = useState(true);
+  const [showWind, setShowWind] = useState(false);
 
   const [aiLoading, setAiLoading] = useState(false);
   const [aiInsight, setAiInsight] = useState<string | null>(null);
   const [aiBadge, setAiBadge] = useState<string | null>(null);
 
+  const [liveWind, setLiveWind] = useState<LiveWindInfo | null>(null);
+  const [windLoading, setWindLoading] = useState(false);
+  const [windError, setWindError] = useState(false);
+  const [windRefreshNonce, setWindRefreshNonce] = useState(0);
+
   const selectedOption = options.find((o) => o.id === selectedId);
+
+  const fetchLiveWind = useCallback(
+    async (lat: number, lng: number, signal?: AbortSignal) => {
+      setWindLoading(true);
+      setWindError(false);
+      try {
+        const res = await fetch(
+          `/api/weather/wind?mode=point&lat=${lat}&lng=${lng}`,
+          { signal }
+        );
+        if (!res.ok) throw new Error("wind fetch failed");
+        const json = (await res.json()) as {
+          status?: string;
+          points?: LiveWindInfo[];
+        };
+        const pt = json?.points?.[0];
+        if (json?.status === "AVAILABLE" && pt) {
+          setLiveWind(pt);
+          setDirectionSector(bearingToDirectionSector(pt.toDeg));
+        } else {
+          setLiveWind(null);
+          setDirectionSector("ALL");
+          setWindError(true);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setLiveWind(null);
+        setDirectionSector("ALL");
+        setWindError(true);
+      } finally {
+        setWindLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (hazardType !== "volcano" || !selectedOption) return;
+    const controller = new AbortController();
+    void fetchLiveWind(
+      selectedOption.coords.latitude,
+      selectedOption.coords.longitude,
+      controller.signal
+    );
+    return () => controller.abort();
+  }, [
+    hazardType,
+    selectedOption?.coords.latitude,
+    selectedOption?.coords.longitude,
+    windRefreshNonce,
+    fetchLiveWind,
+  ]);
   const effectiveRadiusPreview = useMemo(() => {
     if (hazardType !== "volcano") return 0;
     const excl = selectedOption?.exclusionRadiusKm ?? 3;
@@ -306,6 +382,7 @@ export function ImpactSimulatorShell({
     setBasemap("topo");
     setShowZones(true);
     setShowFacilities(true);
+    setShowWind(false);
   };
 
   const activeCoords = result?.subject?.coordinates ??
@@ -486,62 +563,65 @@ export function ImpactSimulatorShell({
                         className="h-3.5 w-3.5 text-teal-400"
                         aria-hidden="true"
                       />
-                      <span>Arah Mata Angin (Sektor Analisis)</span>
+                      <span>Arah Mata Angin (Otomatis)</span>
                     </span>
-                    <span className="text-[11px] font-semibold text-teal-300">
-                      {DIRECTION_LABEL_MAP[directionSector]}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setWindRefreshNonce((n) => n + 1)}
+                      disabled={windLoading}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-tactical-canvas px-2 py-0.5 text-[10.5px] font-medium text-teal-300 transition-colors hover:bg-tactical-elevated disabled:opacity-50"
+                      aria-label="Segarkan data arah angin"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${windLoading ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>Segarkan</span>
+                    </button>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-tactical-muted">
-                    Fokuskan analisis fasilitas ke sektor arah tertentu (mis. arah
-                    aliran lahar, hembusan abu, atau rekomendasi sektoral PVMBG).
-                  </p>
-                  <div
-                    className="mt-2 grid grid-cols-3 gap-1.5"
-                    role="group"
-                    aria-label="Pilih arah mata angin"
-                  >
-                    {COMPASS_GRID.map((dir) => {
-                      const active = directionSector === dir.id;
-                      return (
-                        <button
-                          key={dir.id}
-                          type="button"
-                          onClick={() => setDirectionSector(dir.id)}
-                          aria-pressed={active}
-                          title={dir.label}
-                          className={`flex min-h-[38px] flex-col items-center justify-center rounded-lg border px-2 py-1 text-center transition-colors ${
-                            active
-                              ? "border-teal-400 bg-teal-950/70 text-teal-200 shadow-inner"
-                              : "border-slate-800 bg-tactical-canvas text-tactical-muted hover:border-slate-600 hover:text-tactical-ink"
-                          }`}
-                        >
-                          <span className="text-xs font-bold leading-tight">
-                            {dir.short}
-                          </span>
-                          <span className="text-[9.5px] leading-tight opacity-80">
-                            {dir.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                {/* Disabled unsupported physical params */}
-                <div className="space-y-1.5 rounded-lg border border-slate-800/90 bg-slate-950/50 p-2.5 text-[11px] text-tactical-muted">
-                  <div className="flex items-center gap-1.5 font-semibold text-slate-400">
-                    <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>Parameter Belum Didukung Model</span>
+                  <div className="mt-1.5 rounded-lg border border-teal-500/35 bg-teal-950/25 p-2.5 text-xs">
+                    {windLoading ? (
+                      <p className="text-[11.5px] text-tactical-muted">
+                        Mengambil data arah &amp; kecepatan angin aktual...
+                      </p>
+                    ) : liveWind ? (
+                      <div className="flex items-start gap-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-teal-400/50 bg-tactical-canvas text-teal-300">
+                          <Navigation
+                            className="h-4 w-4 transition-transform"
+                            style={{ transform: `rotate(${liveWind.toDeg}deg)` }}
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="font-bold text-tactical-ink">
+                            Menuju {liveWind.toLabel} ({liveWind.toDeg}°)
+                          </p>
+                          <p className="text-[11px] text-teal-200/90">
+                            {liveWind.speedKmh} km/jam
+                            {liveWind.gustsKmh
+                              ? ` · Hembusan ${liveWind.gustsKmh} km/jam`
+                              : ""}{" "}
+                            · dari {liveWind.fromLabel} ({liveWind.fromDeg}°)
+                          </p>
+                          <p className="text-[10.5px] text-tactical-muted">
+                            Sektor analisis otomatis mengikuti data Open-Meteo
+                            terbaru (tanpa input manual).
+                          </p>
+                        </div>
+                      </div>
+                    ) : windError ? (
+                      <p className="text-[11px] text-amber-200">
+                        Data angin belum tersedia sementara; analisis memakai
+                        semua arah (360°).
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-tactical-muted">
+                        Menunggu data angin aktual lokasi terpilih.
+                      </p>
+                    )}
                   </div>
-                  <p>
-                    • Zona KRB I, II, III: poligon GeoJSON resmi belum tersedia
-                    (lookup titik PVMBG otomatis di backend).
-                  </p>
-                  <p>
-                    • Kecepatan angin (m/s) &amp; curah hujan (mm/jam): belum
-                    tersedia untuk simulasi dispersi numerik.
-                  </p>
                 </div>
               </>
             )}
@@ -682,6 +762,18 @@ export function ImpactSimulatorShell({
                   className="accent-emerald-400"
                 />
               </label>
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-tactical-canvas px-3 py-2">
+                <span className="flex items-center gap-2 text-tactical-secondary">
+                  <Wind className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                  <span>Arah Angin (Open-Meteo)</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showWind}
+                  onChange={(e) => setShowWind(e.target.checked)}
+                  className="accent-sky-400"
+                />
+              </label>
             </div>
           </div>
         </section>
@@ -702,6 +794,8 @@ export function ImpactSimulatorShell({
             onChangeBasemap={setBasemap}
             showZones={showZones}
             showFacilities={showFacilities}
+            showWind={showWind}
+            onToggleWind={() => setShowWind((v) => !v)}
             facilities={result?.facilities?.items ?? []}
             isVolcano={hazardType === "volcano"}
           />

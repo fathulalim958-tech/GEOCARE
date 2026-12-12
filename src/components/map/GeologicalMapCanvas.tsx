@@ -18,6 +18,7 @@ import {
   TERRARIUM_DEM_TILE_URL,
   TOPO_REFERENCE_OVERLAY_URL,
 } from "@/components/map/hypsometricProtocol";
+import { WindFlowOverlay } from "@/components/map/WindFlowOverlay";
 import {
   createHazardPopupElement,
   createReportPopupElement,
@@ -65,6 +66,7 @@ interface GeologicalMapCanvasProps {
   basemap: BasemapStyleId;
   activeWmsLayer: WmsLayerId | null;
   showHazardZones?: boolean;
+  showWindLayer?: boolean;
   pickLocationMode: boolean;
   motionPaused: boolean;
   onSelectHazard: (hazard: GeologicalHazard) => void;
@@ -270,6 +272,7 @@ export function GeologicalMapCanvas({
   basemap,
   activeWmsLayer,
   showHazardZones = true,
+  showWindLayer = false,
   pickLocationMode,
   motionPaused,
   onSelectHazard,
@@ -1180,6 +1183,11 @@ export function GeologicalMapCanvas({
         ref={containerRef}
         className={`h-full w-full ${pickLocationMode ? "cursor-crosshair" : ""}`}
         aria-label="Peta interaktif 3D pemantauan bahaya geologi Indonesia"
+      />
+      <WindFlowOverlay
+        map={mapRef.current}
+        enabled={showWindLayer && styleRevision > 0}
+        mode="indonesia"
       />
       {activeWmsMeta && (
         <div
