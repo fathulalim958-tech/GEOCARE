@@ -105,6 +105,45 @@
   color: #34d399 !important;
 }
 
+/* Dark navy popup styling matching GEoCARE tactical theme */
+.geocare-map-popup .maplibregl-popup-content {
+  background: #0b1120 !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(86, 109, 146, 0.55) !important;
+  border-radius: 12px !important;
+  padding: 0 !important;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.65) !important;
+}
+
+.geocare-map-popup .maplibregl-popup-close-button {
+  color: #94a3b8 !important;
+  font-size: 18px !important;
+  line-height: 1 !important;
+  padding: 6px 10px !important;
+  border-radius: 0 12px 0 8px !important;
+}
+
+.geocare-map-popup .maplibregl-popup-close-button:hover {
+  color: #f8fafc !important;
+  background: rgba(30, 41, 59, 0.7) !important;
+}
+
+.geocare-map-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
+  border-top-color: #0b1120 !important;
+}
+
+.geocare-map-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip {
+  border-bottom-color: #0b1120 !important;
+}
+
+.geocare-map-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: #0b1120 !important;
+}
+
+.geocare-map-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: #0b1120 !important;
+}
+
 /* Offset MapLibre zoom/compass and compact attribution on wide screens so floating panels and bottom pill bar never overlap them. */
 @media (min-width: 1280px) {
   .geocare-map-shell .maplibregl-ctrl-bottom-right {
@@ -115,5 +154,17 @@
   .geocare-map-shell .maplibregl-ctrl-top-left {
     left: 364px;
     top: 14px;
+  }
+
+  .command-center-main[data-left-sidebar-open="false"]
+    .geocare-map-shell
+    .maplibregl-ctrl-top-left {
+    left: 14px;
+  }
+
+  .command-center-main[data-right-sidebar-open="false"]
+    .geocare-map-shell
+    .maplibregl-ctrl-bottom-right {
+    right: 14px;
   }
 }

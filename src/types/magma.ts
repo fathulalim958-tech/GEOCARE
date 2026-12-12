@@ -43,6 +43,25 @@ export interface MagmaVolcanoVarItem {
   };
 }
 
+export interface MagmaVolcanoListItem {
+  ga_code: string;
+  ga_nama_gapi: string;
+  ga_kab_gapi: string | null;
+  ga_prov_gapi: string | null;
+  ga_koter_gapi: string | null;
+  ga_elev_gapi: number;
+  ga_lat_gapi: number;
+  ga_lon_gapi: number;
+  ga_status: number;
+  has_vona: boolean;
+  url: string;
+  since?: {
+    date: string;
+    timezone_type: number;
+    timezone: string;
+  };
+}
+
 export interface MagmaVolcanoVenItem {
   id: string;
   code_ga: string;

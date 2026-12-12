@@ -40,6 +40,7 @@ export interface VolcanoHazard {
   updatedAt: string;
   latestEruption?: EruptionNoticeSummary;
   sourceUrl?: string;
+  isReportAvailable?: boolean;
   isSimulated?: boolean;
 }
 

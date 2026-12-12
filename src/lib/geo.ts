@@ -2,6 +2,22 @@ import type { Coordinates, GeologicalHazard } from "@/types/geology";
 
 const EARTH_RADIUS_KM = 6371;
 
+export const INDONESIA_MAP_BOUNDS = {
+  west: 94.5,
+  south: -11.5,
+  east: 141.5,
+  north: 6.5,
+} as const;
+
+export function isWithinIndonesiaMapBounds(coords: Coordinates): boolean {
+  return (
+    coords.latitude >= INDONESIA_MAP_BOUNDS.south &&
+    coords.latitude <= INDONESIA_MAP_BOUNDS.north &&
+    coords.longitude >= INDONESIA_MAP_BOUNDS.west &&
+    coords.longitude <= INDONESIA_MAP_BOUNDS.east
+  );
+}
+
 function toRadians(deg: number): number {
   return (deg * Math.PI) / 180;
 }
@@ -64,15 +80,19 @@ export function assessNearestHazard(
   userLocation: Coordinates,
   hazards: GeologicalHazard[]
 ): NearestHazardAssessment | null {
-  if (hazards.length === 0) {
+  const assessableHazards = hazards.filter(
+    (hazard) =>
+      hazard.kind !== "volcano" || hazard.isReportAvailable !== false
+  );
+  if (assessableHazards.length === 0) {
     return null;
   }
 
-  let nearest: GeologicalHazard = hazards[0];
+  let nearest: GeologicalHazard = assessableHazards[0];
   let minDistance = calculateHaversineKm(userLocation, nearest.coordinates);
 
-  for (let i = 1; i < hazards.length; i += 1) {
-    const candidate = hazards[i];
+  for (let i = 1; i < assessableHazards.length; i += 1) {
+    const candidate = assessableHazards[i];
     const dist = calculateHaversineKm(userLocation, candidate.coordinates);
     if (dist < minDistance) {
       minDistance = dist;

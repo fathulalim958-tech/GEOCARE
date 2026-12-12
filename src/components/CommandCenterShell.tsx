@@ -1,8 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListFilter, Map as MapIcon, MessageSquare } from "lucide-react";
-import { assessNearestHazard } from "@/lib/geo";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ListFilter,
+  Map as MapIcon,
+  MessageSquare,
+} from "lucide-react";
+import {
+  assessNearestHazard,
+  isWithinIndonesiaMapBounds,
+} from "@/lib/geo";
 import { BottomAttributionBar } from "@/components/hud/BottomAttributionBar";
 import { TopHudBar } from "@/components/hud/TopHudBar";
 import { UserGuideModal } from "@/components/hud/UserGuideModal";
@@ -35,7 +44,6 @@ interface CommandCenterShellProps {
 type MobilePane = "map" | "hazards" | "copilot";
 
 const BASEMAP_SEQUENCE: BasemapStyleId[] = [
-  "openfreemap-dark",
   "esri-world-topo",
   "osm-standard",
 ];
@@ -76,11 +84,13 @@ export function CommandCenterShell({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [pickLocationMode, setPickLocationMode] = useState<boolean>(false);
 
-  const [is3DView, setIs3DView] = useState<boolean>(true);
-  const [basemap, setBasemap] = useState<BasemapStyleId>("openfreemap-dark");
+  const [is3DView, setIs3DView] = useState<boolean>(false);
+  const [basemap, setBasemap] = useState<BasemapStyleId>("osm-standard");
   const [activeWmsLayer, setActiveWmsLayer] = useState<WmsLayerId | null>(null);
   const [motionPaused, setMotionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
+  const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(true);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const guideTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -164,6 +174,11 @@ export function CommandCenterShell({
 
   const handleApplyLocation = useCallback(
     (coords: Coordinates) => {
+      if (!isWithinIndonesiaMapBounds(coords)) {
+        setGpsError("Lokasi harus berada dalam rentang wilayah Indonesia.");
+        return;
+      }
+
       setGpsError(null);
       setPickLocationMode(false);
       setUserLocation(coords);
@@ -172,27 +187,18 @@ export function CommandCenterShell({
         setSelectedHazardId(nearest.hazard.id);
       }
 
-      if (
-        coords.latitude >= -11.5 &&
-        coords.latitude <= 6.5 &&
-        coords.longitude >= 94.5 &&
-        coords.longitude <= 141.5
-      ) {
-        setKrbLoading(true);
-        fetch(
-          `/api/magma/location-awareness?lat=${coords.latitude}&lng=${coords.longitude}`
-        )
-          .then((res) => (res.ok ? res.json() : null))
-          .then((data: LocationAwarenessResult | null) => {
-            if (data) setKrbResult(data);
-          })
-          .catch(() => {
-            // Keep Haversine proximity active if upstream KRB lookup fails.
-          })
-          .finally(() => setKrbLoading(false));
-      } else {
-        setKrbResult(null);
-      }
+      setKrbLoading(true);
+      fetch(
+        `/api/magma/location-awareness?lat=${coords.latitude}&lng=${coords.longitude}`
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: LocationAwarenessResult | null) => {
+          if (data) setKrbResult(data);
+        })
+        .catch(() => {
+          // Keep Haversine proximity active if upstream KRB lookup fails.
+        })
+        .finally(() => setKrbLoading(false));
     },
     [allHazards]
   );
@@ -263,7 +269,7 @@ export function CommandCenterShell({
           }`}
         >
           <MapIcon className="h-4 w-4" aria-hidden="true" />
-          <span>Peta 3D</span>
+          <span>Peta</span>
         </button>
 
         <button
@@ -295,7 +301,11 @@ export function CommandCenterShell({
         </button>
       </nav>
 
-      <main className="relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[42%_auto_minmax(0,1fr)] md:gap-3 md:p-3 xl:block xl:p-0">
+      <main
+        data-left-sidebar-open={leftSidebarOpen}
+        data-right-sidebar-open={rightSidebarOpen}
+        className="command-center-main relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[42%_auto_minmax(0,1fr)] md:gap-3 md:p-3 xl:block xl:p-0"
+      >
         <div
           className={`${
             mobilePane === "map" ? "relative flex-1" : "hidden"
@@ -319,7 +329,11 @@ export function CommandCenterShell({
           />
 
           {/* Collapsible MapLegend + Peta KRB Resmi PVMBG WMS overlay toggle */}
-          <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 xl:bottom-[78px] xl:left-[368px]">
+          <div
+            className={`absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 xl:bottom-[78px] ${
+              leftSidebarOpen ? "xl:left-[368px]" : "xl:left-3"
+            }`}
+          >
             <MapLegend activeWmsLayer={activeWmsLayer} />
             <div className="flex items-center gap-1.5 rounded-xl border border-tactical-border bg-tactical-panel/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
               <label
@@ -353,7 +367,10 @@ export function CommandCenterShell({
         <div
           className={`${
             mobilePane === "hazards" ? "flex-1 overflow-hidden p-3" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:left-4 xl:top-4 xl:z-10 xl:w-[340px]`}
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:left-4 xl:top-4 xl:z-10 xl:w-[340px] ${
+            leftSidebarOpen ? "xl:block" : "xl:hidden"
+          }`}
+          id="hazard-sidebar"
         >
           <HazardFeedPanel
             hazards={allHazards}
@@ -375,7 +392,9 @@ export function CommandCenterShell({
         <div
           className={`${
             mobilePane === "map" ? "block p-2.5 pt-2" : "hidden"
-          } md:col-span-2 md:row-start-2 md:block md:p-0 xl:pointer-events-none xl:absolute xl:bottom-4 xl:left-[368px] xl:right-[408px] xl:z-20 xl:flex xl:justify-center`}
+          } md:col-span-2 md:row-start-2 md:block md:p-0 xl:pointer-events-none xl:absolute xl:bottom-4 xl:z-20 xl:flex xl:justify-center ${
+            leftSidebarOpen ? "xl:left-[368px]" : "xl:left-4"
+          } ${rightSidebarOpen ? "xl:right-[408px]" : "xl:right-4"}`}
         >
           <div className="w-full xl:pointer-events-auto xl:w-auto xl:max-w-[620px]">
             <CompactProximityBar
@@ -406,7 +425,10 @@ export function CommandCenterShell({
         <div
           className={`${
             mobilePane === "copilot" ? "flex-1 overflow-hidden p-3" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:right-4 xl:top-4 xl:z-10 xl:w-[380px]`}
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:right-4 xl:top-4 xl:z-10 xl:w-[380px] ${
+            rightSidebarOpen ? "xl:block" : "xl:hidden"
+          }`}
+          id="copilot-sidebar"
         >
           <RightWorkspacePanel
             selectedHazard={selectedHazard}
@@ -417,6 +439,45 @@ export function CommandCenterShell({
             onReportCreated={handleReportCreated}
           />
         </div>
+
+        <button
+          type="button"
+          aria-label={
+            leftSidebarOpen ? "Tutup panel bahaya" : "Buka panel bahaya"
+          }
+          aria-controls="hazard-sidebar"
+          aria-expanded={leftSidebarOpen}
+          onClick={() => setLeftSidebarOpen((open) => !open)}
+          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated xl:flex ${
+            leftSidebarOpen ? "xl:left-[356px]" : "xl:left-3"
+          }`}
+        >
+          {leftSidebarOpen ? (
+            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label={
+            rightSidebarOpen
+              ? "Tutup panel AI dan warga"
+              : "Buka panel AI dan warga"
+          }
+          aria-controls="copilot-sidebar"
+          aria-expanded={rightSidebarOpen}
+          onClick={() => setRightSidebarOpen((open) => !open)}
+          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated xl:flex ${
+            rightSidebarOpen ? "xl:right-[396px]" : "xl:right-3"
+          }`}
+        >
+          {rightSidebarOpen ? (
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+          )}
+        </button>
       </main>
 
       <BottomAttributionBar meta={geology.meta} />

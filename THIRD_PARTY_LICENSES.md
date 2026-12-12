@@ -24,7 +24,6 @@ Proyek **GEOCARE (Geological Disaster Intelligence & Community Response)** diban
 | Sumber / Layanan | Lisensi / Ketentuan | Atribusi Wajib pada UI |
 | :--- | :--- | :--- |
 | **MAGMA Indonesia (PVMBG)** | Ketentuan Kompetisi MAGMA API Hackathon 2026 | `Sumber Data: MAGMA Indonesia, PVMBG` beserta timestamp pembaruan dan disclaimer `Aplikasi ini bukan kanal peringatan resmi PVMBG` |
-| **OpenFreeMap Dark Vector Tiles** | MIT / CC-BY / ODbL (OpenMapTiles & OSM) | `OpenFreeMap © OpenMapTiles Data from OpenStreetMap` |
 | **ESRI World Topo Map Tiles** | Esri Basemap Attribution Terms / USGS / OSM | `Tiles © Esri, HERE, Garmin, USGS, OpenStreetMap contributors` |
 | **OpenStreetMap Standard Tiles** | ODbL 1.0 (Open Data Commons Open Database License) | `© OpenStreetMap contributors` |
 

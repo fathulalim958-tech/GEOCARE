@@ -1,7 +1,16 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ChevronDown, Info, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ChevronDown,
+  ClipboardList,
+  Info,
+  Mountain,
+  Waves,
+  X,
+} from "lucide-react";
 import {
   PVMBG_WMS_LAYERS,
   type WmsLayerId,
@@ -9,51 +18,75 @@ import {
 
 const LEGEND_ITEMS = [
   {
-    code: "IV",
+    symbol: "volcano",
     label: "Gunung Api Level IV (Awas)",
     style: "border-alert-awasEdge bg-alert-awasBg text-alert-awasText rounded-md",
   },
   {
-    code: "III",
+    symbol: "volcano",
     label: "Gunung Api Level III (Siaga)",
     style:
       "border-alert-siagaEdge bg-alert-siagaBg text-alert-siagaText rounded-md",
   },
   {
-    code: "II",
+    symbol: "volcano",
     label: "Gunung Api Level II (Waspada)",
     style:
       "border-alert-waspadaEdge bg-alert-waspadaBg text-alert-waspadaText rounded-md",
   },
   {
-    code: "I",
+    symbol: "volcano",
     label: "Gunung Api Level I (Normal)",
     style:
       "border-alert-normalEdge bg-alert-normalBg text-alert-normalText rounded-md",
   },
   {
-    code: "M",
+    symbol: "earthquake",
     label: "Gempa Bumi (Magnitudo)",
     style:
       "border-alert-siagaEdge bg-alert-siagaBg text-alert-siagaText rounded-md",
   },
   {
-    code: "TS",
+    symbol: "tsunami",
     label: "Potensi / Pemantauan Tsunami",
     style: "border-sky-400 bg-tactical-panel text-sky-100 rounded-md",
   },
   {
-    code: "GT",
+    symbol: "landslide",
     label: "Zona Kerentanan Gerakan Tanah",
     style:
       "border-alert-waspadaEdge bg-alert-waspadaBg text-alert-waspadaText rounded-md",
   },
   {
-    code: "LP",
+    symbol: "report",
     label: "Laporan Kondisi Warga Terverifikasi",
     style: "border-sky-400 bg-tactical-panel text-sky-100 rounded-full",
   },
-];
+] as const;
+
+type LegendSymbolKind =
+  | "volcano"
+  | "earthquake"
+  | "tsunami"
+  | "landslide"
+  | "report";
+
+function LegendSymbol({ symbol }: { symbol: LegendSymbolKind }) {
+  const className = "h-5 w-5";
+
+  switch (symbol) {
+    case "volcano":
+      return <Mountain className={className} aria-hidden="true" />;
+    case "earthquake":
+      return <Activity className={className} aria-hidden="true" />;
+    case "tsunami":
+      return <Waves className={className} aria-hidden="true" />;
+    case "landslide":
+      return <AlertTriangle className={className} aria-hidden="true" />;
+    case "report":
+      return <ClipboardList className={className} aria-hidden="true" />;
+  }
+}
 
 interface MapLegendProps {
   activeWmsLayer?: WmsLayerId | null;
@@ -99,11 +132,11 @@ export function MapLegend({ activeWmsLayer = null }: MapLegendProps) {
 
           <ul className="space-y-2 text-[13px]">
             {LEGEND_ITEMS.map((item) => (
-              <li key={item.code} className="flex items-center gap-2.5">
+              <li key={item.label} className="flex items-center gap-2.5">
                 <span
-                  className={`inline-flex w-9 shrink-0 items-center justify-center border-2 px-1.5 py-0.5 font-mono text-[11px] font-bold ${item.style}`}
+                  className={`inline-flex h-9 w-9 shrink-0 items-center justify-center border-2 ${item.style}`}
                 >
-                  {item.code}
+                  <LegendSymbol symbol={item.symbol} />
                 </span>
                 <span className="leading-snug text-tactical-secondary">
                   {item.label}

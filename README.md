@@ -10,13 +10,13 @@
 
 | Aturan Kompetisi | Implementasi Teknis di GEOCARE | Lokasi Kode |
 | :--- | :--- | :--- |
-| **Isolasi Kredensial & Proxy Server** | `MAGMA_APP_ID`, `MAGMA_SECRET_KEY`, dan `Bearer Token` hanya dibaca di proses Node.js server tanpa prefix `NEXT_PUBLIC_`. Klien hanya memanggil `/api/geology`. | `src/services/magma/tokenManager.ts`, `src/app/api/geology/route.ts` |
+| **Isolasi Kredensial & Proxy Server** | `MAGMA_APP_ID`, `MAGMA_SECRET_KEY`, dan `Bearer Token` hanya dibaca di proses Node.js server tanpa prefix `NEXT_PUBLIC_`. Klien hanya memanggil `/api/geology`; katalog `/api/v2/volcano/list` melengkapi simbol untuk gunung api tanpa laporan harian. | `src/services/magma/tokenManager.ts`, `src/app/api/geology/route.ts`, `src/services/magma/client.ts` |
 | **Batas Autentikasi Maks 1x / Jam** | `MagmaTokenManager` menyimpan token beserta `expiresAtMs` dan riwayat waktu login pada memori singleton serta `.cache/magma-token.json`, serta menolak login ulang sebelum jeda 1 jam berakhir. | `src/services/magma/tokenManager.ts` |
 | **Response Caching 3 Menit & Anti-Polling < 3 Detik** | `GeologyResponseCache` menyimpan payload geologi selama `180.000 ms` (3 menit) dan mengembalikan HTTP `429 Too Many Requests` (`Retry-After`) bila satu klien memanggil ulang di bawah `3.000 ms`. | `src/services/magma/cache.ts`, `src/app/api/geology/route.ts` |
 | **Atribusi Permanen & Larangan Logo Pemerintah** | Footer permanen memuat sumber `MAGMA Indonesia, PVMBG`, timestamp + usia cache, dan disclaimer resmi. Identitas aplikasi memakai SVG vektor orisinal GEOCARE. | `src/components/hud/BottomAttributionBar.tsx`, `src/components/brand/GeocareLogo.tsx` |
 | **Larangan Prediksi AI** | Endpoint `/api/ai/copilot` mengunci status resmi dari `MagmaService`, menolak pertanyaan prediksi waktu letusan/gempa, dan hanya menghasilkan penjelasan istilah teknis, langkah evakuasi resmi, serta checklist tas siaga 72 jam. | `src/app/api/ai/copilot/route.ts` |
 | **Validasi Input & Keamanan Unggah Laporan** | Seluruh parameter API divalidasi dengan `zod`. Pengiriman laporan warga mewajibkan cookie JWT `HS256` (`HttpOnly`, `SameSite=Lax`) serta pemeriksaan tipe MIME (`JPEG/PNG/WebP`), ukuran maksimum `2 MB`, dan verifikasi *magic bytes* header biner gambar. | `src/lib/auth.ts`, `src/app/api/reports/route.ts`, `src/app/api/reports/auth/route.ts` |
-| **100% Open-Source** | Memakai Next.js 15, MapLibre GL JS, peta dasar CARTO Dark Matter & OpenTopoMap, Tailwind CSS, Zod, dan Lucide Icons. | `THIRD_PARTY_LICENSES.md` |
+| **100% Open-Source** | Memakai Next.js 15, MapLibre GL JS, peta dasar OpenStreetMap & Esri World Topographic, Tailwind CSS, Zod, dan Lucide Icons. Tampilan awal berpusat pada seluruh wilayah Indonesia dalam mode 2D. | `THIRD_PARTY_LICENSES.md` |
 
 ---
 
@@ -40,7 +40,7 @@ src/
 │   │   ├── TopHudBar.tsx            # Status cache/API, pemilih tampilan 2D/3D, peta dasar, jeda animasi
 │   │   └── BottomAttributionBar.tsx # Banner atribusi wajib PVMBG & status kuota login 1x/jam
 │   ├── map/
-│   │   ├── GeologicalMapCanvas.tsx  # Kanvas MapLibre GL JS 3D (pitch 45°, poligon radius, garis Haversine)
+│   │   ├── GeologicalMapCanvas.tsx  # Kanvas peta Indonesia 2D/3D, poligon radius, garis Haversine
 │   │   └── ProximityStatusBanner.tsx# Kalkulator radius aman GPS / klik peta / titik uji cepat
 │   ├── panels/
 │   │   ├── HazardFeedPanel.tsx      # Filter kategori bahaya & kartu prioritas Level IV Awas

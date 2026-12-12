@@ -9,12 +9,14 @@ import type {
   VolcanoHazard,
   VolcanoStatusLabel,
 } from "@/types/geology";
+import { isWithinIndonesiaMapBounds } from "@/lib/geo";
 import type {
   MagmaEarthquakeItem,
   MagmaEarthquakeResponse,
   MagmaGroundMovementItem,
   MagmaGroundMovementResponse,
   MagmaLocationAwarenessResponse,
+  MagmaVolcanoListItem,
   MagmaVolcanoVarItem,
   MagmaVolcanoVenItem,
   MagmaVolcanoVenResponse,
@@ -175,23 +177,36 @@ function parseMagmaLocalDatetime(
     : new Date().toISOString();
 }
 
+function normalizeVolcanoLevel(rawLevel: unknown): VolcanoAlertLevel {
+  const parsedLevel = Number(rawLevel);
+  return Number.isInteger(parsedLevel) && parsedLevel >= 1 && parsedLevel <= 4
+    ? (parsedLevel as VolcanoAlertLevel)
+    : 1;
+}
+
+function getDisplayVolcanoName(rawName: string): string {
+  const name = rawName.trim();
+  return name.toLowerCase().startsWith("gunung ") ||
+    name.toLowerCase().startsWith("g. ")
+    ? name
+    : `Gunung ${name}`;
+}
+
+function hasIndonesianCoordinates(latitude: unknown, longitude: unknown): boolean {
+  return isWithinIndonesiaMapBounds({
+    latitude: Number(latitude),
+    longitude: Number(longitude),
+  });
+}
+
 function mapVarItemToVolcanoHazard(
   item: MagmaVolcanoVarItem,
   latestEruptionMap: Map<string, EruptionNoticeSummary>
 ): VolcanoHazard {
   const g = item.gunung_api;
   const lap = item.laporan_terakhir;
-  const rawLevel = Number(g.status);
-  const level = (
-    rawLevel >= 1 && rawLevel <= 4 ? rawLevel : 1
-  ) as VolcanoAlertLevel;
-
-  const rawName = (g.nama || g.code || "Gunung Api").trim();
-  const name =
-    rawName.toLowerCase().startsWith("gunung ") ||
-    rawName.toLowerCase().startsWith("g. ")
-      ? rawName
-      : `Gunung ${rawName}`;
+  const level = normalizeVolcanoLevel(g.status);
+  const name = getDisplayVolcanoName(g.nama || g.code || "Gunung Api");
 
   const visualDesc = stripHtml(lap?.visual?.deskripsi);
   const visualOther = stripHtml(lap?.visual?.lainnya);
@@ -227,7 +242,7 @@ function mapVarItemToVolcanoHazard(
     : new Date().toISOString();
 
   return {
-    id: `volc-${(g.code || rawName).toLowerCase()}`,
+    id: `volc-${g.code.toLowerCase()}`,
     code: g.code,
     kind: "volcano",
     name,
@@ -251,6 +266,50 @@ function mapVarItemToVolcanoHazard(
     updatedAt,
     latestEruption: g.code ? latestEruptionMap.get(g.code) : undefined,
     sourceUrl: item.share?.url || item.url,
+    isReportAvailable: true,
+    isSimulated: false,
+  };
+}
+
+function mapVolcanoListItemToHazard(
+  item: MagmaVolcanoListItem,
+  latestEruptionMap: Map<string, EruptionNoticeSummary>
+): VolcanoHazard {
+  const level = normalizeVolcanoLevel(item.ga_status);
+  const name = getDisplayVolcanoName(item.ga_nama_gapi || item.ga_code);
+  const sinceDate = item.since?.date;
+  const parsedSinceDate = sinceDate
+    ? Date.parse(`${sinceDate}T00:00:00Z`)
+    : NaN;
+
+  return {
+    id: `volc-${item.ga_code.toLowerCase()}`,
+    code: item.ga_code,
+    kind: "volcano",
+    name,
+    province: item.ga_prov_gapi || "Indonesia",
+    coordinates: {
+      latitude: Number(item.ga_lat_gapi),
+      longitude: Number(item.ga_lon_gapi),
+    },
+    elevationMeters: Math.round(Number(item.ga_elev_gapi) || 0),
+    level,
+    statusLabel: VOLCANO_STATUS_LABELS[level],
+    exclusionRadiusKm: 0,
+    visualObservation:
+      "Laporan aktivitas terbaru belum tersedia pada daftar laporan harian.",
+    seismicSummary: "Data pengamatan kegempaan belum tersedia.",
+    officialRecommendations: [
+      "Ikuti informasi dan rekomendasi resmi PVMBG setempat.",
+    ],
+    technicalTerms: [],
+    observerPost: "Pos Pengamatan Gunung Api PVMBG",
+    updatedAt: Number.isFinite(parsedSinceDate)
+      ? new Date(parsedSinceDate).toISOString()
+      : new Date().toISOString(),
+    latestEruption: latestEruptionMap.get(item.ga_code),
+    sourceUrl: item.url,
+    isReportAvailable: false,
     isSimulated: false,
   };
 }
@@ -383,6 +442,8 @@ class LiveMagmaApiAdapter implements MagmaDataAdapter {
   }
 
   public async fetchAll(): Promise<CombinedGeologyPayload> {
+    const volcanoListPath =
+      process.env.MAGMA_VOLCANO_LIST_ENDPOINT || "/api/v2/volcano/list";
     const varPath = process.env.MAGMA_VOLCANO_ENDPOINT || "/api/v2/volcano/var";
     const venPath =
       process.env.MAGMA_ERUPTION_ENDPOINT || "/api/v2/volcano/ven?page=1";
@@ -392,7 +453,8 @@ class LiveMagmaApiAdapter implements MagmaDataAdapter {
     const lsPath =
       process.env.MAGMA_LANDSLIDE_ENDPOINT || "/api/v2/ground-movement?page=1";
 
-    const [varRes, venRes, eqRes, lsRes] = await Promise.allSettled([
+    const [volcanoListRes, varRes, venRes, eqRes, lsRes] = await Promise.allSettled([
+      this.fetchMagmaJson<MagmaVolcanoListItem[]>(volcanoListPath),
       this.fetchMagmaJson<MagmaVolcanoVarItem[]>(varPath),
       this.fetchMagmaJson<MagmaVolcanoVenResponse>(venPath),
       this.fetchMagmaJson<MagmaEarthquakeResponse>(eqPath),
@@ -400,6 +462,7 @@ class LiveMagmaApiAdapter implements MagmaDataAdapter {
     ]);
 
     if (
+      volcanoListRes.status === "rejected" &&
       varRes.status === "rejected" &&
       eqRes.status === "rejected" &&
       lsRes.status === "rejected"
@@ -431,14 +494,53 @@ class LiveMagmaApiAdapter implements MagmaDataAdapter {
       varRes.status === "fulfilled" && Array.isArray(varRes.value)
         ? varRes.value
         : [];
-    const volcanoes = rawVars
-      .filter(
-        (v) =>
-          v?.gunung_api &&
-          Number.isFinite(Number(v.gunung_api.koordinat?.latitude)) &&
-          Number.isFinite(Number(v.gunung_api.koordinat?.longitude))
-      )
-      .map((v) => mapVarItemToVolcanoHazard(v, latestEruptionMap))
+    const reportsByVolcanoCode = new Map<string, MagmaVolcanoVarItem>(
+      rawVars
+        .filter((item) => item?.gunung_api?.code)
+        .map((item) => [item.gunung_api.code, item] as const)
+    );
+    const volcanoCatalog =
+      volcanoListRes.status === "fulfilled" &&
+      Array.isArray(volcanoListRes.value)
+        ? volcanoListRes.value
+        : [];
+    const volcanoes =
+      volcanoCatalog.length > 0
+        ? volcanoCatalog
+            .filter(
+              (item) =>
+                item?.ga_code &&
+                hasIndonesianCoordinates(item.ga_lat_gapi, item.ga_lon_gapi)
+            )
+            .map((item) => {
+              const report = reportsByVolcanoCode.get(item.ga_code);
+              const hasReportCoordinates = hasIndonesianCoordinates(
+                report?.gunung_api.koordinat?.latitude,
+                report?.gunung_api.koordinat?.longitude
+              );
+              const hazard = report && hasReportCoordinates
+                ? mapVarItemToVolcanoHazard(report, latestEruptionMap)
+                : mapVolcanoListItemToHazard(item, latestEruptionMap);
+              const level = normalizeVolcanoLevel(item.ga_status);
+              return {
+                ...hazard,
+                level,
+                statusLabel: VOLCANO_STATUS_LABELS[level],
+              };
+            })
+        : rawVars
+            .filter(
+              (item) =>
+                item?.gunung_api &&
+                hasIndonesianCoordinates(
+                  item.gunung_api.koordinat?.latitude,
+                  item.gunung_api.koordinat?.longitude
+                )
+            )
+            .map((item) =>
+              mapVarItemToVolcanoHazard(item, latestEruptionMap)
+            );
+    const sortedVolcanoes = volcanoes
       .sort((a, b) => {
         if (b.level !== a.level) return b.level - a.level;
         const aHasVen = a.latestEruption ? 1 : 0;
@@ -489,7 +591,7 @@ class LiveMagmaApiAdapter implements MagmaDataAdapter {
       .map(mapGroundMovementItem);
 
     return {
-      volcanoes,
+      volcanoes: sortedVolcanoes,
       earthquakes,
       tsunamis,
       landslides,

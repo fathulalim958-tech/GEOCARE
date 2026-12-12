@@ -5,10 +5,17 @@ import maplibregl from "maplibre-gl";
 import {
   createGeoJsonCircle,
   getHazardRadiusKm,
-  getHazardStatusBadgeText,
-  getHazardTitle,
+  INDONESIA_MAP_BOUNDS,
   type NearestHazardAssessment,
 } from "@/lib/geo";
+import {
+  createHazardPopupElement,
+  createReportPopupElement,
+  ensureMarkerIconsLoaded,
+  getHazardVisualMeta,
+  getMarkerIconId,
+  getReportVisualMeta,
+} from "@/components/map/markerIcons";
 import type {
   CommunityReport,
   Coordinates,
@@ -16,7 +23,6 @@ import type {
 } from "@/types/geology";
 
 export type BasemapStyleId =
-  | "openfreemap-dark"
   | "esri-world-topo"
   | "osm-standard";
 
@@ -55,17 +61,13 @@ interface GeologicalMapCanvasProps {
   onMapPickLocation: (coords: Coordinates) => void;
 }
 
-// 100% free, API-key-free styles verified without watermarks or busy elevation triangle clutter.
 function resolveMapStyle(
   basemap: BasemapStyleId
 ): string | maplibregl.StyleSpecification {
-  if (basemap === "openfreemap-dark") {
-    return "https://tiles.openfreemap.org/styles/dark";
-  }
-
   const isTopo = basemap === "esri-world-topo";
   return {
     version: 8,
+    glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
     sources: {
       "raster-tiles": {
         type: "raster",
@@ -86,7 +88,7 @@ function resolveMapStyle(
         id: "background-base",
         type: "background",
         paint: {
-          "background-color": "#0B1120",
+          "background-color": "#F8FAFC",
         },
       },
       {
@@ -103,84 +105,82 @@ function resolveMapStyle(
   };
 }
 
-function getMarkerPalette(hazard: GeologicalHazard): {
-  bg: string;
-  border: string;
-  text: string;
-  code: string;
-  shouldPing: boolean;
-} {
-  if (hazard.kind === "volcano") {
-    if (hazard.level === 4) {
-      return {
-        bg: "#4C0519",
-        border: "#F43F5E",
-        text: "#FECDD3",
-        code: "IV",
-        shouldPing: true,
-      };
-    }
-    if (hazard.level === 3) {
-      return {
-        bg: "#431407",
-        border: "#FB923C",
-        text: "#FED7AA",
-        code: "III",
-        shouldPing: true,
-      };
-    }
-    if (hazard.level === 2) {
-      return {
-        bg: "#422006",
-        border: "#FACC15",
-        text: "#FEF08A",
-        code: "II",
-        shouldPing: false,
-      };
-    }
-    return {
-      bg: "#064E3B",
-      border: "#34D399",
-      text: "#A7F3D0",
-      code: "I",
-      shouldPing: false,
-    };
-  }
-
-  if (hazard.kind === "earthquake") {
-    return {
-      bg: "#431407",
-      border: "#FB923C",
-      text: "#FED7AA",
-      code: `M${hazard.magnitude.toFixed(1)}`,
-      shouldPing: hazard.magnitude >= 5.0,
-    };
-  }
-
-  if (hazard.kind === "landslide") {
-    return {
-      bg: "#422006",
-      border: "#FACC15",
-      text: "#FEF08A",
-      code: "GT",
-      shouldPing: hazard.susceptibilityLevel === "TINGGI",
-    };
-  }
-
-  return {
-    bg: "#111827",
-    border: "#38BDF8",
-    text: "#E0F2FE",
-    code: "TS",
-    shouldPing: hazard.advisoryLevel !== "TIDAK_ADA",
-  };
-}
-
 const RADIUS_SOURCE_ID = "geocare-hazard-radius-source";
 const RADIUS_FILL_LAYER_ID = "geocare-hazard-radius-fill";
 const RADIUS_LINE_LAYER_ID = "geocare-hazard-radius-line";
 const HAVERSINE_SOURCE_ID = "geocare-haversine-line-source";
 const HAVERSINE_LAYER_ID = "geocare-haversine-line-layer";
+
+const HAZARDS_SOURCE_ID = "geocare-hazards-source";
+const HAZARD_CLUSTERS_LAYER_ID = "geocare-hazard-clusters";
+const HAZARD_CLUSTER_COUNT_LAYER_ID = "geocare-hazard-cluster-count";
+const HAZARD_PULSE_HALO_LAYER_ID = "geocare-hazard-pulse-halo";
+const HAZARD_SELECTED_HALO_LAYER_ID = "geocare-hazard-selected-halo";
+const HAZARD_POINTS_LAYER_ID = "geocare-hazard-points";
+const HAZARD_LABELS_LAYER_ID = "geocare-hazard-labels";
+
+const REPORTS_SOURCE_ID = "geocare-reports-source";
+const REPORT_CLUSTERS_LAYER_ID = "geocare-report-clusters";
+const REPORT_CLUSTER_COUNT_LAYER_ID = "geocare-report-cluster-count";
+const REPORT_SELECTED_HALO_LAYER_ID = "geocare-report-selected-halo";
+const REPORT_POINTS_LAYER_ID = "geocare-report-points";
+
+function buildHazardsFeatureCollection(
+  hazards: GeologicalHazard[]
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  return {
+    type: "FeatureCollection",
+    features: hazards.map((hazard) => {
+      const meta = getHazardVisualMeta(hazard);
+      return {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [
+            hazard.coordinates.longitude,
+            hazard.coordinates.latitude,
+          ],
+        },
+        properties: {
+          id: hazard.id,
+          kind: hazard.kind,
+          variant: meta.variant,
+          iconId: getMarkerIconId(hazard.kind, meta.variant),
+          severity: meta.severity,
+          borderColor: meta.border,
+          shouldPing: meta.shouldPing,
+          shortLabel: meta.shortLabel,
+        },
+      };
+    }),
+  };
+}
+
+function buildReportsFeatureCollection(
+  reports: CommunityReport[]
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  const meta = getReportVisualMeta();
+  return {
+    type: "FeatureCollection",
+    features: reports.map((report) => ({
+      type: "Feature",
+      geometry: {
+        type: "Point",
+        coordinates: [
+          report.coordinates.longitude,
+          report.coordinates.latitude,
+        ],
+      },
+      properties: {
+        id: report.id,
+        kind: "report",
+        iconId: getMarkerIconId("report", meta.variant),
+        borderColor: meta.border,
+        shortLabel: report.title,
+      },
+    })),
+  };
+}
 
 export function GeologicalMapCanvas({
   hazards,
@@ -200,15 +200,24 @@ export function GeologicalMapCanvas({
 }: GeologicalMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
   const pickModeRef = useRef<boolean>(pickLocationMode);
   const onMapPickRef = useRef(onMapPickLocation);
+  const hazardsRef = useRef<GeologicalHazard[]>(hazards);
+  const reportsRef = useRef<CommunityReport[]>(reports);
+  const onSelectHazardRef = useRef(onSelectHazard);
+  const onSelectReportRef = useRef(onSelectReport);
   const appliedBasemapRef = useRef<BasemapStyleId>(basemap);
+  const previousSelectedHazardIdRef = useRef(selectedHazard?.id ?? null);
   const [styleRevision, setStyleRevision] = useState(0);
 
   pickModeRef.current = pickLocationMode;
   onMapPickRef.current = onMapPickLocation;
+  hazardsRef.current = hazards;
+  reportsRef.current = reports;
+  onSelectHazardRef.current = onSelectHazard;
+  onSelectReportRef.current = onSelectReport;
 
   const prefersReducedMotion = () =>
     motionPaused ||
@@ -223,12 +232,27 @@ export function GeologicalMapCanvas({
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: resolveMapStyle(basemap),
-      center: [111.8, -7.5],
-      zoom: 5.7,
-      pitch: is3DView ? 45 : 0,
-      bearing: is3DView ? -8 : 0,
+      center: [118, -2.5],
+      zoom: 4,
+      pitch: 0,
+      bearing: 0,
       maxPitch: 65,
+      maxBounds: [
+        [INDONESIA_MAP_BOUNDS.west, INDONESIA_MAP_BOUNDS.south],
+        [INDONESIA_MAP_BOUNDS.east, INDONESIA_MAP_BOUNDS.north],
+      ],
       attributionControl: false,
+    });
+
+    map.once("load", () => {
+      map.fitBounds(
+        [
+          [INDONESIA_MAP_BOUNDS.west, INDONESIA_MAP_BOUNDS.south],
+          [INDONESIA_MAP_BOUNDS.east, INDONESIA_MAP_BOUNDS.north],
+        ],
+        { padding: 24, duration: 0 }
+      );
+      map.setMinZoom(map.getZoom());
     });
 
     map.addControl(
@@ -245,25 +269,150 @@ export function GeologicalMapCanvas({
       "top-left"
     );
 
-    map.on("style.load", () => {
+    const bumpStyleRevision = () => {
       setStyleRevision((rev) => rev + 1);
+    };
+
+    map.on("style.load", bumpStyleRevision);
+    map.once("load", bumpStyleRevision);
+
+    const openHazardPopup = (hazard: GeologicalHazard) => {
+      popupRef.current?.remove();
+      const content = createHazardPopupElement(hazard, () => {
+        onSelectHazardRef.current(hazard);
+      });
+      popupRef.current = new maplibregl.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "310px",
+        offset: 18,
+        className: "geocare-map-popup",
+      })
+        .setLngLat([hazard.coordinates.longitude, hazard.coordinates.latitude])
+        .setDOMContent(content)
+        .addTo(map);
+    };
+
+    const openReportPopup = (report: CommunityReport) => {
+      popupRef.current?.remove();
+      const content = createReportPopupElement(report);
+      popupRef.current = new maplibregl.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "300px",
+        offset: 16,
+        className: "geocare-map-popup",
+      })
+        .setLngLat([report.coordinates.longitude, report.coordinates.latitude])
+        .setDOMContent(content)
+        .addTo(map);
+    };
+
+    const interactiveLayerIds = [
+      HAZARD_CLUSTERS_LAYER_ID,
+      HAZARD_POINTS_LAYER_ID,
+      REPORT_CLUSTERS_LAYER_ID,
+      REPORT_POINTS_LAYER_ID,
+    ];
+
+    map.on("mousemove", (event) => {
+      if (pickModeRef.current) {
+        map.getCanvas().style.cursor = "crosshair";
+        return;
+      }
+      const existingLayers = interactiveLayerIds.filter((id) =>
+        Boolean(map.getLayer(id))
+      );
+      if (existingLayers.length === 0) {
+        map.getCanvas().style.cursor = "";
+        return;
+      }
+      const hits = map.queryRenderedFeatures(event.point, {
+        layers: existingLayers,
+      });
+      map.getCanvas().style.cursor = hits.length > 0 ? "pointer" : "";
     });
 
     map.on("click", (event) => {
-      if (!pickModeRef.current) {
+      if (pickModeRef.current) {
+        onMapPickRef.current({
+          latitude: Number(event.lngLat.lat.toFixed(4)),
+          longitude: Number(event.lngLat.lng.toFixed(4)),
+        });
         return;
       }
-      onMapPickRef.current({
-        latitude: Number(event.lngLat.lat.toFixed(4)),
-        longitude: Number(event.lngLat.lng.toFixed(4)),
+
+      const existingLayers = interactiveLayerIds.filter((id) =>
+        Boolean(map.getLayer(id))
+      );
+      if (existingLayers.length === 0) {
+        return;
+      }
+
+      const hits = map.queryRenderedFeatures(event.point, {
+        layers: existingLayers,
       });
+      if (hits.length === 0) {
+        return;
+      }
+
+      const topHit = hits[0];
+      const layerId = topHit.layer.id;
+      const props = topHit.properties ?? {};
+
+      if (
+        (layerId === HAZARD_CLUSTERS_LAYER_ID ||
+          layerId === REPORT_CLUSTERS_LAYER_ID) &&
+        typeof props.cluster_id === "number"
+      ) {
+        const sourceId =
+          layerId === HAZARD_CLUSTERS_LAYER_ID
+            ? HAZARDS_SOURCE_ID
+            : REPORTS_SOURCE_ID;
+        const source = map.getSource(sourceId) as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        const coords = (topHit.geometry as GeoJSON.Point).coordinates as [
+          number,
+          number,
+        ];
+        if (!source) return;
+        source
+          .getClusterExpansionZoom(props.cluster_id)
+          .then((zoom) => {
+            map.easeTo({
+              center: coords,
+              zoom: Math.min(zoom + 0.35, 15),
+              duration: prefersReducedMotion() ? 0 : 450,
+            });
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (layerId === HAZARD_POINTS_LAYER_ID && typeof props.id === "string") {
+        const hazard = hazardsRef.current.find((h) => h.id === props.id);
+        if (hazard) {
+          onSelectHazardRef.current(hazard);
+          openHazardPopup(hazard);
+        }
+        return;
+      }
+
+      if (layerId === REPORT_POINTS_LAYER_ID && typeof props.id === "string") {
+        const report = reportsRef.current.find((r) => r.id === props.id);
+        if (report) {
+          onSelectReportRef.current(report);
+          openReportPopup(report);
+        }
+      }
     });
 
     mapRef.current = map;
 
     return () => {
-      markersRef.current.forEach((m) => m.remove());
-      markersRef.current = [];
+      popupRef.current?.remove();
+      popupRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       map.remove();
@@ -301,8 +450,14 @@ export function GeologicalMapCanvas({
   }, [is3DView, motionPaused]);
 
   useEffect(() => {
+    const previousSelectedHazardId = previousSelectedHazardIdRef.current;
+    previousSelectedHazardIdRef.current = selectedHazard?.id ?? null;
     const map = mapRef.current;
-    if (!map || !selectedHazard) {
+    if (
+      !map ||
+      !selectedHazard ||
+      selectedHazard.id === previousSelectedHazardId
+    ) {
       return;
     }
     const destination: [number, number] = [
@@ -356,134 +511,336 @@ export function GeologicalMapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) {
+    if (!map || styleRevision === 0) {
       return;
     }
 
-    markersRef.current.forEach((marker) => marker.remove());
-    markersRef.current = [];
+    let cancelled = false;
 
-    hazards.forEach((hazard) => {
-      const palette = getMarkerPalette(hazard);
-      const isSelected = selectedHazard?.id === hazard.id;
-      const title = getHazardTitle(hazard);
-      const badge = getHazardStatusBadgeText(hazard);
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "geocare-map-marker group";
-      btn.setAttribute("aria-label", `${title}, ${badge}. Klik untuk detail.`);
-      btn.style.cssText = [
-        "position: relative",
-        "display: inline-flex",
-        "align-items: center",
-        "justify-content: center",
-        "min-width: 44px",
-        "min-height: 44px",
-        "background: transparent",
-        "border: 0",
-        "padding: 0",
-        "cursor: pointer",
-      ].join(";");
-
-      if ((palette.shouldPing || isSelected) && !motionPaused) {
-        const ring = document.createElement("span");
-        ring.className = "geocare-marker-ping";
-        ring.style.borderColor = palette.border;
-        btn.appendChild(ring);
+    const syncClusteredLayers = async () => {
+      await ensureMarkerIconsLoaded(map);
+      if (cancelled || mapRef.current !== map) {
+        return;
       }
 
-      const core = document.createElement("span");
-      core.textContent = palette.code;
-      core.style.cssText = [
-        `background: ${palette.bg}`,
-        `color: ${palette.text}`,
-        `border: 2px solid ${isSelected ? "#F8FAFC" : palette.border}`,
-        "border-radius: 8px",
-        "padding: 4px 8px",
-        "font-family: var(--font-jetbrains-mono), ui-monospace, monospace",
-        "font-size: 11px",
-        "font-weight: 700",
-        "line-height: 1.2",
-        "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45)",
-        `transform: ${isSelected ? "scale(1.15)" : "scale(1)"}`,
-        "transition: transform 150ms ease",
-      ].join(";");
-      btn.appendChild(core);
+      const hazardCollection = buildHazardsFeatureCollection(hazards);
+      const existingHazardSource = map.getSource(HAZARDS_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
 
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        onSelectHazard(hazard);
-      });
+      if (existingHazardSource) {
+        existingHazardSource.setData(hazardCollection);
+      } else {
+        map.addSource(HAZARDS_SOURCE_ID, {
+          type: "geojson",
+          data: hazardCollection,
+          cluster: true,
+          clusterRadius: 46,
+          clusterMaxZoom: 9,
+          clusterProperties: {
+            maxSeverity: ["max", ["get", "severity"]],
+          },
+        });
 
-      const marker = new maplibregl.Marker({ element: btn, anchor: "center" })
-        .setLngLat([hazard.coordinates.longitude, hazard.coordinates.latitude])
-        .addTo(map);
+        map.addLayer({
+          id: HAZARD_CLUSTERS_LAYER_ID,
+          type: "circle",
+          source: HAZARDS_SOURCE_ID,
+          filter: ["has", "point_count"],
+          paint: {
+            "circle-color": [
+              "match",
+              ["get", "maxSeverity"],
+              4,
+              "#4C0519",
+              3,
+              "#431407",
+              2,
+              "#422006",
+              "#064E3B",
+            ],
+            "circle-stroke-color": [
+              "match",
+              ["get", "maxSeverity"],
+              4,
+              "#F43F5E",
+              3,
+              "#FB923C",
+              2,
+              "#FACC15",
+              "#34D399",
+            ],
+            "circle-stroke-width": 2.25,
+            "circle-radius": [
+              "step",
+              ["get", "point_count"],
+              16,
+              10,
+              20,
+              30,
+              24,
+            ],
+            "circle-opacity": 0.94,
+          },
+        });
 
-      markersRef.current.push(marker);
-    });
+        map.addLayer({
+          id: HAZARD_CLUSTER_COUNT_LAYER_ID,
+          type: "symbol",
+          source: HAZARDS_SOURCE_ID,
+          filter: ["has", "point_count"],
+          layout: {
+            "text-field": ["get", "point_count_abbreviated"],
+            "text-size": 12,
+            "text-font": ["Open Sans Bold"],
+            "text-allow-overlap": true,
+          },
+          paint: {
+            "text-color": "#F8FAFC",
+          },
+        });
 
-    reports.forEach((report) => {
-      const isSelected = selectedReport?.id === report.id;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "geocare-map-marker";
-      btn.setAttribute(
-        "aria-label",
-        `Laporan warga: ${report.title} di ${report.locationName}`
+        map.addLayer({
+          id: HAZARD_PULSE_HALO_LAYER_ID,
+          type: "circle",
+          source: HAZARDS_SOURCE_ID,
+          filter: [
+            "all",
+            ["!", ["has", "point_count"]],
+            ["==", ["get", "shouldPing"], true],
+          ],
+          paint: {
+            "circle-radius": 20,
+            "circle-color": "transparent",
+            "circle-stroke-color": ["get", "borderColor"],
+            "circle-stroke-width": 2,
+            "circle-stroke-opacity": 0.35,
+          },
+        });
+
+        map.addLayer({
+          id: HAZARD_SELECTED_HALO_LAYER_ID,
+          type: "circle",
+          source: HAZARDS_SOURCE_ID,
+          filter: ["==", ["get", "id"], selectedHazard?.id ?? ""],
+          paint: {
+            "circle-radius": 22,
+            "circle-color": "transparent",
+            "circle-stroke-color": "#F8FAFC",
+            "circle-stroke-width": 2.5,
+            "circle-stroke-opacity": 0.95,
+          },
+        });
+
+        map.addLayer({
+          id: HAZARD_POINTS_LAYER_ID,
+          type: "symbol",
+          source: HAZARDS_SOURCE_ID,
+          filter: ["!", ["has", "point_count"]],
+          layout: {
+            "icon-image": ["get", "iconId"],
+            "icon-anchor": "center",
+            "icon-pitch-alignment": "viewport",
+            "icon-rotation-alignment": "viewport",
+            "icon-allow-overlap": true,
+            "icon-ignore-placement": true,
+            "icon-size": [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              4,
+              0.78,
+              7,
+              0.92,
+              10,
+              1.04,
+              13,
+              1.12,
+            ],
+          },
+        });
+
+        map.addLayer({
+          id: HAZARD_LABELS_LAYER_ID,
+          type: "symbol",
+          source: HAZARDS_SOURCE_ID,
+          minzoom: 8.5,
+          filter: ["!", ["has", "point_count"]],
+          layout: {
+            "text-field": ["get", "shortLabel"],
+            "text-font": ["Open Sans Bold"],
+            "text-size": 11,
+            "text-offset": [0, 1.65],
+            "text-anchor": "top",
+            "text-optional": true,
+            "text-allow-overlap": false,
+          },
+          paint: {
+            "text-color": "#F8FAFC",
+            "text-halo-color": "#0B1120",
+            "text-halo-width": 1.6,
+          },
+        });
+      }
+
+      const reportCollection = buildReportsFeatureCollection(reports);
+      const existingReportSource = map.getSource(REPORTS_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+
+      if (existingReportSource) {
+        existingReportSource.setData(reportCollection);
+      } else {
+        map.addSource(REPORTS_SOURCE_ID, {
+          type: "geojson",
+          data: reportCollection,
+          cluster: true,
+          clusterRadius: 38,
+          clusterMaxZoom: 10,
+        });
+
+        map.addLayer({
+          id: REPORT_CLUSTERS_LAYER_ID,
+          type: "circle",
+          source: REPORTS_SOURCE_ID,
+          filter: ["has", "point_count"],
+          paint: {
+            "circle-color": "#0F172A",
+            "circle-stroke-color": "#2DD4BF",
+            "circle-stroke-width": 2,
+            "circle-radius": 15,
+            "circle-opacity": 0.94,
+          },
+        });
+
+        map.addLayer({
+          id: REPORT_CLUSTER_COUNT_LAYER_ID,
+          type: "symbol",
+          source: REPORTS_SOURCE_ID,
+          filter: ["has", "point_count"],
+          layout: {
+            "text-field": ["get", "point_count_abbreviated"],
+            "text-size": 11,
+            "text-font": ["Open Sans Bold"],
+            "text-allow-overlap": true,
+          },
+          paint: {
+            "text-color": "#CCFBF1",
+          },
+        });
+
+        map.addLayer({
+          id: REPORT_SELECTED_HALO_LAYER_ID,
+          type: "circle",
+          source: REPORTS_SOURCE_ID,
+          filter: ["==", ["get", "id"], selectedReport?.id ?? ""],
+          paint: {
+            "circle-radius": 20,
+            "circle-color": "transparent",
+            "circle-stroke-color": "#F8FAFC",
+            "circle-stroke-width": 2.25,
+            "circle-stroke-opacity": 0.95,
+          },
+        });
+
+        map.addLayer({
+          id: REPORT_POINTS_LAYER_ID,
+          type: "symbol",
+          source: REPORTS_SOURCE_ID,
+          filter: ["!", ["has", "point_count"]],
+          layout: {
+            "icon-image": ["get", "iconId"],
+            "icon-anchor": "center",
+            "icon-pitch-alignment": "viewport",
+            "icon-rotation-alignment": "viewport",
+            "icon-allow-overlap": true,
+            "icon-ignore-placement": true,
+            "icon-size": [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              4,
+              0.74,
+              8,
+              0.88,
+              11,
+              1.0,
+            ],
+          },
+        });
+      }
+    };
+
+    void syncClusteredLayers();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [styleRevision, hazards, reports, selectedHazard?.id, selectedReport?.id]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleRevision === 0) {
+      return;
+    }
+    if (map.getLayer(HAZARD_SELECTED_HALO_LAYER_ID)) {
+      map.setFilter(HAZARD_SELECTED_HALO_LAYER_ID, [
+        "==",
+        ["get", "id"],
+        selectedHazard?.id ?? "",
+      ]);
+    }
+    if (map.getLayer(REPORT_SELECTED_HALO_LAYER_ID)) {
+      map.setFilter(REPORT_SELECTED_HALO_LAYER_ID, [
+        "==",
+        ["get", "id"],
+        selectedReport?.id ?? "",
+      ]);
+    }
+  }, [styleRevision, selectedHazard?.id, selectedReport?.id]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleRevision === 0) {
+      return;
+    }
+
+    if (prefersReducedMotion()) {
+      if (map.getLayer(HAZARD_PULSE_HALO_LAYER_ID)) {
+        map.setPaintProperty(HAZARD_PULSE_HALO_LAYER_ID, "circle-radius", 20);
+        map.setPaintProperty(
+          HAZARD_PULSE_HALO_LAYER_ID,
+          "circle-stroke-opacity",
+          0.35
+        );
+      }
+      return;
+    }
+
+    let frameId = 0;
+    const start = performance.now();
+
+    const animate = (now: number) => {
+      if (!mapRef.current || !map.getLayer(HAZARD_PULSE_HALO_LAYER_ID)) {
+        frameId = requestAnimationFrame(animate);
+        return;
+      }
+      const phase = ((now - start) % 2200) / 2200;
+      const radius = 17 + phase * 9;
+      const opacity = 0.45 * (1 - phase);
+      map.setPaintProperty(HAZARD_PULSE_HALO_LAYER_ID, "circle-radius", radius);
+      map.setPaintProperty(
+        HAZARD_PULSE_HALO_LAYER_ID,
+        "circle-stroke-opacity",
+        opacity
       );
-      btn.style.cssText = [
-        "position: relative",
-        "display: inline-flex",
-        "align-items: center",
-        "justify-content: center",
-        "min-width: 44px",
-        "min-height: 44px",
-        "background: transparent",
-        "border: 0",
-        "padding: 0",
-        "cursor: pointer",
-      ].join(";");
+      frameId = requestAnimationFrame(animate);
+    };
 
-      const core = document.createElement("span");
-      core.textContent = "LP";
-      core.style.cssText = [
-        "background: #111827",
-        "color: #E0F2FE",
-        `border: 2px solid ${isSelected ? "#F8FAFC" : "#38BDF8"}`,
-        "border-radius: 9999px",
-        "width: 30px",
-        "height: 30px",
-        "display: inline-flex",
-        "align-items: center",
-        "justify-content: center",
-        "font-family: var(--font-jetbrains-mono), ui-monospace, monospace",
-        "font-size: 10px",
-        "font-weight: 700",
-        "box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4)",
-      ].join(";");
-      btn.appendChild(core);
-
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        onSelectReport(report);
-      });
-
-      const marker = new maplibregl.Marker({ element: btn, anchor: "center" })
-        .setLngLat([report.coordinates.longitude, report.coordinates.latitude])
-        .addTo(map);
-
-      markersRef.current.push(marker);
-    });
-  }, [
-    hazards,
-    reports,
-    selectedHazard,
-    selectedReport,
-    motionPaused,
-    onSelectHazard,
-    onSelectReport,
-  ]);
+    frameId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frameId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [styleRevision, motionPaused]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -535,10 +892,12 @@ export function GeologicalMapCanvas({
 
     if (activeHazardForRadius) {
       const radiusKm = getHazardRadiusKm(activeHazardForRadius);
-      circleFeatures.push(
-        createGeoJsonCircle(activeHazardForRadius.coordinates, radiusKm)
-      );
-      strokeColor = getMarkerPalette(activeHazardForRadius).border;
+      if (radiusKm > 0) {
+        circleFeatures.push(
+          createGeoJsonCircle(activeHazardForRadius.coordinates, radiusKm)
+        );
+        strokeColor = getHazardVisualMeta(activeHazardForRadius).border;
+      }
     }
 
     const circleCollection: GeoJSON.FeatureCollection = {

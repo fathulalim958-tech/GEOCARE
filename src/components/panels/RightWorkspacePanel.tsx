@@ -159,9 +159,20 @@ export function RightWorkspacePanel({
         }),
       });
 
-      const json = (await res.json()) as CopilotGuidanceResponse & {
-        error?: string;
-      };
+      const responseText = await res.text();
+      let json: CopilotGuidanceResponse & { error?: string };
+      try {
+        json = JSON.parse(responseText) as CopilotGuidanceResponse & {
+          error?: string;
+        };
+      } catch {
+        const failure = res.ok
+          ? "Server asisten mengirim respons yang tidak valid."
+          : `Server asisten gagal (HTTP ${res.status}).`;
+        throw new Error(
+          `${failure} Coba muat ulang; jika berulang, periksa server API.`
+        );
+      }
       if (!res.ok) {
         throw new Error(json.error || "Gagal memuat analisis mitigasi.");
       }

@@ -46,7 +46,6 @@ export function formatIndonesianTimestamp(iso: string): string {
 }
 
 const BASEMAP_LABELS: Record<BasemapStyleId, string> = {
-  "openfreemap-dark": "Peta Gelap",
   "esri-world-topo": "Topografi",
   "osm-standard": "Peta Jalan",
 };
