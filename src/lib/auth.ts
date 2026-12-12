@@ -1,11 +1,22 @@
 import crypto from "node:crypto";
 
+export type SessionRole =
+  | "PETUGAS"
+  | "RELAWAN_TERVERIFIKASI"
+  | "WARGA_TERDAFTAR";
+
 export interface VolunteerSessionPayload {
   sub: string;
   unitName: string;
-  role: "RELAWAN_TERVERIFIKASI" | "WARGA_TERDAFTAR";
+  role: SessionRole;
   iat: number;
   exp: number;
+}
+
+export function isOfficerSession(
+  session: VolunteerSessionPayload | null | undefined
+): boolean {
+  return Boolean(session && session.role === "PETUGAS");
 }
 
 export const SESSION_COOKIE_NAME = "geocare_volunteer_token";
@@ -35,7 +46,7 @@ function base64UrlDecode(input: string): Buffer {
 // Sign a compact HS256 JWT without exposing secrets to client code.
 export function signVolunteerJwt(
   unitName: string,
-  role: "RELAWAN_TERVERIFIKASI" | "WARGA_TERDAFTAR"
+  role: SessionRole
 ): { token: string; payload: VolunteerSessionPayload } {
   const nowSec = Math.floor(Date.now() / 1000);
   const payload: VolunteerSessionPayload = {

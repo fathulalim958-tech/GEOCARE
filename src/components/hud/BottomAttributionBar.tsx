@@ -11,9 +11,9 @@ interface BottomAttributionBarProps {
 
 export function BottomAttributionBar({ meta }: BottomAttributionBarProps) {
   return (
-    <footer className="z-30 border-t border-slate-800/80 bg-tactical-panel px-4 py-2 text-[13px] text-tactical-secondary">
-      <div className="flex flex-col gap-1 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <footer className="z-30 hidden border-t border-slate-800/80 bg-tactical-panel px-4 py-1.5 text-xs text-tactical-secondary md:block">
+      <div className="flex flex-col gap-1 lg:flex-row lg:items-center lg:justify-between lg:gap-4">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="font-semibold text-tactical-ink">
             Sumber Data: {meta.attributionSource}
           </span>
@@ -21,30 +21,30 @@ export function BottomAttributionBar({ meta }: BottomAttributionBarProps) {
             |
           </span>
           <span className="text-tactical-secondary">
-            Terakhir diperbarui:{" "}
-            <span className="font-mono text-xs">
+            Diperbarui:{" "}
+            <span className="font-mono text-[11.5px]">
               {formatIndonesianTimestamp(meta.fetchedAt)}
             </span>{" "}
-            (cache <span className="font-mono text-xs">{meta.cacheAgeSeconds}</span> dtk / TTL{" "}
-            <span className="font-mono text-xs">{meta.ttlSeconds}</span> dtk)
+            (<span className="font-mono text-[11.5px]">{meta.cacheAgeSeconds}s</span> /{" "}
+            <span className="font-mono text-[11.5px]">{meta.ttlSeconds}s</span>)
           </span>
           <span aria-hidden="true" className="text-slate-600">
             |
           </span>
-          <span className="inline-flex items-center gap-1.5 font-semibold text-alert-waspadaText">
+          <span className="inline-flex items-center gap-1 font-semibold text-alert-waspadaText">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{meta.disclaimer}</span>
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 text-xs text-tactical-muted">
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11.5px] text-tactical-muted">
           <Lock className="h-3.5 w-3.5 shrink-0 text-tactical-accent" aria-hidden="true" />
           <span>
-            Proxy Aman · Kuota Auth MAGMA:{" "}
+            Proxy Aman · Kuota Auth:{" "}
             <span className="font-mono">
               {meta.tokenStatus.authCountLastHour}/1
             </span>{" "}
-            per jam
+            /jam
           </span>
         </div>
       </div>

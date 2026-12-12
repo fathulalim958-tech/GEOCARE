@@ -302,7 +302,7 @@ export function CompactProximityBar({
       )}
 
       {/* Compact floating pill bar: max height 56px on desktop, single clean row */}
-      <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-700/80 bg-tactical-panel px-3 py-1.5 shadow-2xl xl:h-14 xl:flex-nowrap">
+      <div className="flex min-h-[50px] flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-700/80 bg-tactical-panel px-3 py-1.5 shadow-2xl lg:h-14 lg:flex-nowrap">
         <div
           role="status"
           aria-live="polite"
@@ -331,13 +331,13 @@ export function CompactProximityBar({
               </span>
             </>
           ) : (
-            <span className="px-1 text-[13px] font-medium text-tactical-secondary">
-              Cek jarak aman lokasi Anda ke bahaya terdekat
+            <span className="truncate px-1 text-[12.5px] font-medium text-tactical-secondary xl:text-[13px]">
+              Cek jarak aman lokasi Anda
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 xl:shrink-0 xl:flex-nowrap">
+        <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
           <button
             type="button"
             onClick={onRequestGps}

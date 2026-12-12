@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronLeft,
   ChevronRight,
+  FileText,
+  Layers,
   ListFilter,
   Map as MapIcon,
-  MessageSquare,
+  Sparkles,
 } from "lucide-react";
 import {
   assessNearestHazard,
@@ -14,11 +16,13 @@ import {
 } from "@/lib/geo";
 import { BottomAttributionBar } from "@/components/hud/BottomAttributionBar";
 import { TopHudBar } from "@/components/hud/TopHudBar";
-import { UserGuideModal } from "@/components/hud/UserGuideModal";
+import {
+  UserGuideModal,
+  type GuideSection,
+} from "@/components/hud/UserGuideModal";
 import { CompactProximityBar } from "@/components/map/CompactProximityBar";
 import {
   GeologicalMapCanvas,
-  PVMBG_WMS_LAYERS,
   type BasemapStyleId,
   type WmsLayerId,
 } from "@/components/map/GeologicalMapCanvas";
@@ -27,10 +31,12 @@ import {
   HazardFeedPanel,
   type FeedFilterCategory,
 } from "@/components/panels/HazardFeedPanel";
+import { IncidentReportsPanel } from "@/components/panels/IncidentReportsPanel";
 import { RightWorkspacePanel } from "@/components/panels/RightWorkspacePanel";
 import type {
   CommunityReport,
   Coordinates,
+  CopilotMapAction,
   GeologicalHazard,
   GeologyApiResponse,
   LocationAwarenessResult,
@@ -87,11 +93,19 @@ export function CommandCenterShell({
   const [is3DView, setIs3DView] = useState<boolean>(false);
   const [basemap, setBasemap] = useState<BasemapStyleId>("osm-standard");
   const [activeWmsLayer, setActiveWmsLayer] = useState<WmsLayerId | null>(null);
-  const [motionPaused, setMotionPaused] = useState<boolean>(false);
+  const [showHazardZones, setShowHazardZones] = useState<boolean>(true);
+  const [motionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
   const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
   const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(true);
+  const [rightPanelMode, setRightPanelMode] = useState<"ai" | "reports">("ai");
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [guideSection, setGuideSection] = useState<GuideSection>("usage");
+  const [focusCopilotNonce, setFocusCopilotNonce] = useState<number>(0);
+  const [detailRequest, setDetailRequest] = useState<{
+    hazardId: string;
+    nonce: number;
+  } | null>(null);
   const guideTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -113,6 +127,25 @@ export function CommandCenterShell({
       userLocation ? assessNearestHazard(userLocation, allHazards) : null,
     [userLocation, allHazards]
   );
+
+  const mapHazards = useMemo(() => {
+    if (activeFilter === "ALL") return allHazards;
+    if (activeFilter === "VOLCANO") return geology.volcanoes;
+    if (activeFilter === "EARTHQUAKE") {
+      return [...geology.earthquakes, ...geology.tsunamis];
+    }
+    if (activeFilter === "LANDSLIDE") return geology.landslides;
+    return [];
+  }, [activeFilter, allHazards, geology]);
+
+  const mapReports = useMemo(() => {
+    if (activeFilter === "ALL" || activeFilter === "REPORT") {
+      return reports.filter(
+        (r) => (r.status ?? "DIPUBLIKASIKAN") === "DIPUBLIKASIKAN"
+      );
+    }
+    return [];
+  }, [activeFilter, reports]);
 
   const handleCycleBasemap = useCallback(() => {
     setBasemap((current) => {
@@ -163,6 +196,28 @@ export function CommandCenterShell({
   const handleSelectHazard = useCallback((hazard: GeologicalHazard) => {
     setSelectedReport(null);
     setSelectedHazardId(hazard.id);
+  }, []);
+
+  const handleOpenHazardDetail = useCallback((hazard: GeologicalHazard) => {
+    setSelectedReport(null);
+    setSelectedHazardId(hazard.id);
+    setLeftSidebarOpen(true);
+    setActiveFilter((current) => {
+      if (current === "ALL") return current;
+      if (current === "VOLCANO" && hazard.kind === "volcano") return current;
+      if (
+        current === "EARTHQUAKE" &&
+        (hazard.kind === "earthquake" || hazard.kind === "tsunami")
+      ) {
+        return current;
+      }
+      if (current === "LANDSLIDE" && hazard.kind === "landslide") return current;
+      return "ALL";
+    });
+    if (window.innerWidth < 768) {
+      setMobilePane("hazards");
+    }
+    setDetailRequest({ hazardId: hazard.id, nonce: Date.now() });
   }, []);
 
   const handleSelectReport = useCallback((report: CommunityReport) => {
@@ -234,8 +289,155 @@ export function CommandCenterShell({
 
   const handleReportCreated = useCallback((created: CommunityReport) => {
     setReports((prev) => [created, ...prev]);
-    setSelectedReport(created);
+    if ((created.status ?? "DIPUBLIKASIKAN") === "DIPUBLIKASIKAN") {
+      setSelectedReport(created);
+    }
   }, []);
+
+  const handleReportUpdated = useCallback((updated: CommunityReport) => {
+    setReports((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setSelectedReport((prev) => (prev?.id === updated.id ? updated : prev));
+  }, []);
+
+  const handleReportDeleted = useCallback((reportId: string) => {
+    setReports((prev) => prev.filter((r) => r.id !== reportId));
+    setSelectedReport((prev) => (prev?.id === reportId ? null : prev));
+  }, []);
+
+  const handleReportsSynced = useCallback((nextReports: CommunityReport[]) => {
+    setReports(nextReports);
+  }, []);
+
+  const handleTogglePickLocation = useCallback(() => {
+    setPickLocationMode((prev) => !prev);
+    if (window.innerWidth < 768) {
+      setMobilePane("map");
+    }
+  }, []);
+
+  const handleSelectNavbarFilter = useCallback((filter: FeedFilterCategory) => {
+    setActiveFilter(filter);
+    setLeftSidebarOpen(true);
+    if (window.innerWidth < 768) {
+      setMobilePane("hazards");
+    }
+  }, []);
+
+  const handleOpenAiAssistant = useCallback(() => {
+    setRightPanelMode("ai");
+    setRightSidebarOpen(true);
+    if (window.innerWidth < 768) {
+      setMobilePane("copilot");
+    }
+  }, []);
+
+  const handleOpenReportsPanel = useCallback(() => {
+    setRightPanelMode("reports");
+    setRightSidebarOpen(true);
+    if (window.innerWidth < 768) {
+      setMobilePane("copilot");
+    }
+  }, []);
+
+  const handleOpenGuideSection = useCallback((section: GuideSection = "usage") => {
+    setGuideSection(section);
+    setGuideOpen(true);
+  }, []);
+
+  const handleExecuteMapAction = useCallback(
+    (action: CopilotMapAction): { ok: boolean; message: string } => {
+      switch (action.action) {
+        case "RESET_MAP_FILTER":
+          setActiveFilter("ALL");
+          setShowHazardZones(true);
+          setSelectedReport(null);
+          return {
+            ok: true,
+            message: "Filter peta direset ke seluruh data Indonesia.",
+          };
+
+        case "FILTER_MARKERS": {
+          const categoryLabelMap: Record<string, string> = {
+            ALL: "Semua Kategori",
+            VOLCANO: "Gunung Api",
+            EARTHQUAKE: "Gempa Bumi",
+            LANDSLIDE: "Gerakan Tanah",
+            REPORT: "Laporan Warga",
+          };
+          const catLabel =
+            categoryLabelMap[action.payload.category] ??
+            action.payload.category;
+          setActiveFilter(action.payload.category);
+          setLeftSidebarOpen(true);
+          if (window.innerWidth < 768) setMobilePane("hazards");
+          return {
+            ok: true,
+            message: `Peta difilter: ${catLabel}${
+              action.payload.status ? ` (${action.payload.status})` : ""
+            }`,
+          };
+        }
+
+        case "TOGGLE_MAP_LAYER":
+          if (action.payload.layer === "hazard_zones") {
+            const next = Boolean(action.payload.enabled);
+            setShowHazardZones(next);
+            return {
+              ok: true,
+              message: next
+                ? "Layer Area Bahaya ditampilkan."
+                : "Layer Area Bahaya disembunyikan.",
+            };
+          }
+          if (action.payload.layer === "3d") {
+            const next = Boolean(action.payload.enabled);
+            setIs3DView(next);
+            return {
+              ok: true,
+              message: next ? "Mode peta 3D aktif." : "Mode peta 2D aktif.",
+            };
+          }
+          if (action.payload.layer === "basemap") {
+            handleCycleBasemap();
+            return { ok: true, message: "Peta dasar diganti." };
+          }
+          return { ok: false, message: "Layer peta tidak dikenali." };
+
+        case "FOCUS_LOCATION": {
+          const { latitude, longitude, hazardId, label } = action.payload;
+          if (!isWithinIndonesiaMapBounds({ latitude, longitude })) {
+            return {
+              ok: false,
+              message: "Koordinat berada di luar wilayah Indonesia.",
+            };
+          }
+          if (hazardId) {
+            setSelectedReport(null);
+            setSelectedHazardId(hazardId);
+          }
+          return {
+            ok: true,
+            message: `Peta difokuskan ke ${label}.`,
+          };
+        }
+
+        case "SHOW_EVENT_DETAILS": {
+          const found = allHazards.find(
+            (h) => h.id === action.payload.hazardId
+          );
+          if (!found) {
+            return { ok: false, message: "Data kejadian tidak ditemukan." };
+          }
+          handleOpenHazardDetail(found);
+          return {
+            ok: true,
+            message: `Detail ${action.payload.label ?? found.id} dibuka di panel.`,
+          };
+        }
+      }
+    },
+    [allHazards, handleCycleBasemap, handleOpenHazardDetail]
+  );
 
   return (
     <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-tactical-canvas text-tactical-ink">
@@ -243,77 +445,39 @@ export function CommandCenterShell({
         meta={geology.meta}
         isRefreshing={isLoadingGeology}
         refreshNotice={refreshNotice}
+        activeFilter={activeFilter}
         is3DView={is3DView}
         basemap={basemap}
-        motionPaused={motionPaused}
+        activeWmsLayer={activeWmsLayer}
+        userLocation={userLocation}
+        krbResult={krbResult}
+        gpsLoading={gpsLoading}
+        gpsError={gpsError}
         guideTriggerRef={guideTriggerRef}
+        onSelectFilter={handleSelectNavbarFilter}
         onRefresh={() => void handleRefreshGeology()}
         onToggle3DView={() => setIs3DView((prev) => !prev)}
         onCycleBasemap={handleCycleBasemap}
-        onToggleMotionPaused={() => setMotionPaused((prev) => !prev)}
-        onOpenGuide={() => setGuideOpen(true)}
+        onSelectWmsLayer={setActiveWmsLayer}
+        onOpenAiAssistant={handleOpenAiAssistant}
+        onOpenReportsPanel={handleOpenReportsPanel}
+        onOpenGuide={handleOpenGuideSection}
+        onRequestGps={handleRequestGps}
       />
-
-      <nav
-        aria-label="Navigasi panel tampilan seluler"
-        className="grid grid-cols-3 gap-2 border-b border-slate-800/80 bg-tactical-panel p-2 md:hidden"
-      >
-        <button
-          type="button"
-          onClick={() => setMobilePane("map")}
-          aria-pressed={mobilePane === "map"}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
-            mobilePane === "map"
-              ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
-              : "border border-transparent text-tactical-secondary"
-          }`}
-        >
-          <MapIcon className="h-4 w-4" aria-hidden="true" />
-          <span>Peta</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobilePane("hazards")}
-          aria-pressed={mobilePane === "hazards"}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
-            mobilePane === "hazards"
-              ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
-              : "border border-transparent text-tactical-secondary"
-          }`}
-        >
-          <ListFilter className="h-4 w-4" aria-hidden="true" />
-          <span>Bahaya ({allHazards.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobilePane("copilot")}
-          aria-pressed={mobilePane === "copilot"}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold ${
-            mobilePane === "copilot"
-              ? "border border-tactical-accent bg-tactical-elevated text-tactical-ink"
-              : "border border-transparent text-tactical-secondary"
-          }`}
-        >
-          <MessageSquare className="h-4 w-4" aria-hidden="true" />
-          <span>AI &amp; Warga</span>
-        </button>
-      </nav>
 
       <main
         data-left-sidebar-open={leftSidebarOpen}
         data-right-sidebar-open={rightSidebarOpen}
-        className="command-center-main relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[42%_auto_minmax(0,1fr)] md:gap-3 md:p-3 xl:block xl:p-0"
+        className="command-center-main relative flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-2 md:grid-rows-[42%_auto_minmax(0,1fr)] md:gap-3 md:p-3 lg:block lg:p-0"
       >
         <div
           className={`${
             mobilePane === "map" ? "relative flex-1" : "hidden"
-          } min-h-0 w-full md:relative md:col-span-2 md:row-start-1 md:block md:h-full md:overflow-hidden md:rounded-xl md:border md:border-slate-800 xl:absolute xl:inset-0 xl:z-0 xl:rounded-none xl:border-0`}
+          } min-h-0 w-full md:relative md:col-span-2 md:row-start-1 md:block md:h-full md:overflow-hidden md:rounded-xl md:border md:border-slate-800 lg:absolute lg:inset-0 lg:z-0 lg:rounded-none lg:border-0`}
         >
           <GeologicalMapCanvas
-            hazards={allHazards}
-            reports={reports}
+            hazards={mapHazards}
+            reports={mapReports}
             selectedHazard={selectedHazard}
             selectedReport={selectedReport}
             userLocation={userLocation}
@@ -321,54 +485,44 @@ export function CommandCenterShell({
             is3DView={is3DView}
             basemap={basemap}
             activeWmsLayer={activeWmsLayer}
+            showHazardZones={showHazardZones}
             pickLocationMode={pickLocationMode}
             motionPaused={motionPaused}
             onSelectHazard={handleSelectHazard}
+            onOpenHazardDetail={handleOpenHazardDetail}
             onSelectReport={handleSelectReport}
             onMapPickLocation={handleApplyLocation}
           />
 
-          {/* Collapsible MapLegend + Peta KRB Resmi PVMBG WMS overlay toggle */}
+          {/* Collapsible MapLegend + Area Bahaya Toggle */}
           <div
-            className={`absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 xl:bottom-[78px] ${
-              leftSidebarOpen ? "xl:left-[368px]" : "xl:left-3"
+            className={`absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 lg:bottom-[76px] ${
+              leftSidebarOpen ? "lg:left-[348px] xl:left-[368px]" : "lg:left-3"
             }`}
           >
             <MapLegend activeWmsLayer={activeWmsLayer} />
-            <div className="flex items-center gap-1.5 rounded-xl border border-tactical-border bg-tactical-panel/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
-              <label
-                htmlFor="pvmbg-wms-select"
-                className="text-[11.5px] font-semibold text-tactical-secondary"
-              >
-                Peta KRB Resmi PVMBG
-              </label>
-              <select
-                id="pvmbg-wms-select"
-                value={activeWmsLayer ?? ""}
-                onChange={(e) =>
-                  setActiveWmsLayer(
-                    e.target.value ? (e.target.value as WmsLayerId) : null
-                  )
-                }
-                className="min-h-[32px] rounded-lg border border-slate-700 bg-tactical-canvas px-2 py-1 text-[12px] font-medium text-tactical-ink focus:border-tactical-accent focus:outline-none"
-              >
-                <option value="">Nonaktif</option>
-                {PVMBG_WMS_LAYERS.map((layer) => (
-                  <option key={layer.id} value={layer.id}>
-                    {layer.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowHazardZones((prev) => !prev)}
+              aria-pressed={showHazardZones}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-[13px] font-semibold shadow-xl transition-colors ${
+                showHazardZones
+                  ? "border-tactical-accent/70 bg-tactical-panel text-tactical-accent hover:bg-tactical-elevated"
+                  : "border-tactical-border bg-tactical-panel text-tactical-muted hover:bg-tactical-elevated hover:text-tactical-ink"
+              }`}
+            >
+              <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Area Bahaya</span>
+            </button>
           </div>
         </div>
 
-        {/* Left Hazard Feed (340px on Desktop) */}
+        {/* Left Hazard Feed (320px lg / 340px xl on Desktop) */}
         <div
           className={`${
             mobilePane === "hazards" ? "flex-1 overflow-hidden p-3" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:left-4 xl:top-4 xl:z-10 xl:w-[340px] ${
-            leftSidebarOpen ? "xl:block" : "xl:hidden"
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 lg:absolute lg:bottom-4 lg:left-4 lg:top-4 lg:z-10 lg:w-[320px] xl:w-[340px] ${
+            leftSidebarOpen ? "lg:block" : "lg:hidden"
           }`}
           id="hazard-sidebar"
         >
@@ -378,6 +532,7 @@ export function CommandCenterShell({
             activeFilter={activeFilter}
             selectedHazard={selectedHazard}
             selectedReport={selectedReport}
+            detailRequest={detailRequest}
             userLocation={userLocation}
             isLoading={isLoadingGeology}
             errorMessage={geologyError}
@@ -392,11 +547,11 @@ export function CommandCenterShell({
         <div
           className={`${
             mobilePane === "map" ? "block p-2.5 pt-2" : "hidden"
-          } md:col-span-2 md:row-start-2 md:block md:p-0 xl:pointer-events-none xl:absolute xl:bottom-4 xl:z-20 xl:flex xl:justify-center ${
-            leftSidebarOpen ? "xl:left-[368px]" : "xl:left-4"
-          } ${rightSidebarOpen ? "xl:right-[408px]" : "xl:right-4"}`}
+          } md:col-span-2 md:row-start-2 md:block md:p-0 lg:pointer-events-none lg:absolute lg:bottom-4 lg:z-20 lg:flex lg:justify-center ${
+            leftSidebarOpen ? "lg:left-[348px] xl:left-[368px]" : "lg:left-4"
+          } ${rightSidebarOpen ? "lg:right-[378px] xl:right-[408px]" : "lg:right-4"}`}
         >
-          <div className="w-full xl:pointer-events-auto xl:w-auto xl:max-w-[620px]">
+          <div className="w-full lg:pointer-events-auto lg:w-auto lg:max-w-[620px]">
             <CompactProximityBar
               userLocation={userLocation}
               assessment={nearestAssessment}
@@ -406,12 +561,7 @@ export function CommandCenterShell({
               gpsError={gpsError}
               pickLocationMode={pickLocationMode}
               onRequestGps={handleRequestGps}
-              onTogglePickMode={() => {
-                setPickLocationMode((prev) => !prev);
-                if (window.innerWidth < 768) {
-                  setMobilePane("map");
-                }
-              }}
+              onTogglePickMode={handleTogglePickLocation}
               onApplyPresetLocation={handleApplyLocation}
               onClearLocation={() => {
                 setUserLocation(null);
@@ -421,23 +571,39 @@ export function CommandCenterShell({
           </div>
         </div>
 
-        {/* Right Interactive AI Copilot & Community Panel (380px on Desktop) */}
+        {/* Right Panel: AI Copilot OR Laporan Kejadian (strictly separated) */}
         <div
           className={`${
             mobilePane === "copilot" ? "flex-1 overflow-hidden p-3" : "hidden"
-          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 xl:absolute xl:bottom-4 xl:right-4 xl:top-4 xl:z-10 xl:w-[380px] ${
-            rightSidebarOpen ? "xl:block" : "xl:hidden"
+          } min-h-0 md:col-span-1 md:row-start-3 md:block md:p-0 lg:absolute lg:bottom-4 lg:right-4 lg:top-4 lg:z-10 lg:w-[350px] xl:w-[380px] ${
+            rightSidebarOpen ? "lg:block" : "lg:hidden"
           }`}
           id="copilot-sidebar"
         >
-          <RightWorkspacePanel
-            selectedHazard={selectedHazard}
-            userLocation={userLocation}
-            reports={reports}
-            selectedReport={selectedReport}
-            onSelectReport={handleSelectReport}
-            onReportCreated={handleReportCreated}
-          />
+          {rightPanelMode === "reports" ? (
+            <IncidentReportsPanel
+              reports={reports}
+              selectedReport={selectedReport}
+              selectedHazard={selectedHazard}
+              userLocation={userLocation}
+              krbResult={krbResult}
+              gpsLoading={gpsLoading}
+              gpsError={gpsError}
+              pickLocationMode={pickLocationMode}
+              onRequestGps={handleRequestGps}
+              onTogglePickMode={handleTogglePickLocation}
+              onSelectReport={handleSelectReport}
+              onReportCreated={handleReportCreated}
+              onReportUpdated={handleReportUpdated}
+              onReportDeleted={handleReportDeleted}
+              onReportsSynced={handleReportsSynced}
+            />
+          ) : (
+            <RightWorkspacePanel
+              userLocation={userLocation}
+              onExecuteMapAction={handleExecuteMapAction}
+            />
+          )}
         </div>
 
         <button
@@ -448,8 +614,8 @@ export function CommandCenterShell({
           aria-controls="hazard-sidebar"
           aria-expanded={leftSidebarOpen}
           onClick={() => setLeftSidebarOpen((open) => !open)}
-          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated xl:flex ${
-            leftSidebarOpen ? "xl:left-[356px]" : "xl:left-3"
+          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated lg:flex ${
+            leftSidebarOpen ? "lg:left-[336px] xl:left-[356px]" : "lg:left-3"
           }`}
         >
           {leftSidebarOpen ? (
@@ -468,8 +634,8 @@ export function CommandCenterShell({
           aria-controls="copilot-sidebar"
           aria-expanded={rightSidebarOpen}
           onClick={() => setRightSidebarOpen((open) => !open)}
-          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated xl:flex ${
-            rightSidebarOpen ? "xl:right-[396px]" : "xl:right-3"
+          className={`absolute top-1/2 z-30 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl border border-tactical-border bg-tactical-panel text-tactical-ink shadow-xl transition-colors hover:border-tactical-accent hover:bg-tactical-elevated lg:flex ${
+            rightSidebarOpen ? "lg:right-[366px] xl:right-[396px]" : "lg:right-3"
           }`}
         >
           {rightSidebarOpen ? (
@@ -480,8 +646,82 @@ export function CommandCenterShell({
         </button>
       </main>
 
+      {/* Mobile Bottom Tab Bar (thumb-friendly 4-tab navigation) */}
+      <nav
+        aria-label="Navigasi bawah seluler"
+        className="z-30 grid grid-cols-4 gap-1 border-t border-slate-800/90 bg-[#0B1120]/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md md:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setMobilePane("map")}
+          aria-pressed={mobilePane === "map"}
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition-colors ${
+            mobilePane === "map"
+              ? "bg-emerald-950/60 text-tactical-accent"
+              : "text-tactical-muted active:bg-slate-800/60"
+          }`}
+        >
+          <MapIcon className="h-4 w-4" aria-hidden="true" />
+          <span>Peta</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobilePane("hazards")}
+          aria-pressed={mobilePane === "hazards"}
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition-colors ${
+            mobilePane === "hazards"
+              ? "bg-emerald-950/60 text-tactical-accent"
+              : "text-tactical-muted active:bg-slate-800/60"
+          }`}
+        >
+          <ListFilter className="h-4 w-4" aria-hidden="true" />
+          <span>Bahaya</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setRightPanelMode("ai");
+            setMobilePane("copilot");
+          }}
+          aria-pressed={mobilePane === "copilot" && rightPanelMode === "ai"}
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition-colors ${
+            mobilePane === "copilot" && rightPanelMode === "ai"
+              ? "bg-emerald-950/60 text-tactical-accent"
+              : "text-tactical-muted active:bg-slate-800/60"
+          }`}
+        >
+          <Sparkles className="h-4 w-4" aria-hidden="true" />
+          <span>GEoCARE AI</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setRightPanelMode("reports");
+            setMobilePane("copilot");
+          }}
+          aria-pressed={
+            mobilePane === "copilot" && rightPanelMode === "reports"
+          }
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition-colors ${
+            mobilePane === "copilot" && rightPanelMode === "reports"
+              ? "bg-emerald-950/60 text-teal-300"
+              : "text-tactical-muted active:bg-slate-800/60"
+          }`}
+        >
+          <FileText className="h-4 w-4" aria-hidden="true" />
+          <span>Laporan</span>
+        </button>
+      </nav>
+
       <BottomAttributionBar meta={geology.meta} />
-      <UserGuideModal open={guideOpen} onClose={handleCloseGuide} />
+      <UserGuideModal
+        open={guideOpen}
+        initialSection={guideSection}
+        onClose={handleCloseGuide}
+      />
     </div>
   );
 }

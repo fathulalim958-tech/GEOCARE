@@ -12,7 +12,7 @@ const VolunteerLoginSchema = z.object({
     .trim()
     .min(3, "Nama unit/pos minimal 3 karakter.")
     .max(60, "Nama unit/pos maksimal 60 karakter."),
-  role: z.enum(["RELAWAN_TERVERIFIKASI", "WARGA_TERDAFTAR"]),
+  role: z.enum(["PETUGAS", "RELAWAN_TERVERIFIKASI", "WARGA_TERDAFTAR"]),
   passcode: z
     .string()
     .trim()
@@ -60,13 +60,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Demo verification code for hackathon evaluation; rejects arbitrary empty/wrong codes.
-  const validCodes = new Set(["SIAGA2026", "RELAWAN2026", "GEOCARE26"]);
+  // Officer & demo verification codes; rejects arbitrary empty/wrong codes.
+  const validCodes = new Set(["PETUGAS2026", "SIAGA2026", "RELAWAN2026", "GEOCARE26"]);
   if (!validCodes.has(parsed.data.passcode.toUpperCase())) {
     return NextResponse.json(
       {
         error:
-          "Kode verifikasi relawan tidak cocok. Gunakan kode simulasi resmi: SIAGA2026.",
+          "Kode akses petugas tidak valid. Gunakan kode petugas resmi: PETUGAS2026 atau SIAGA2026.",
       },
       { status: 401 }
     );

@@ -3,11 +3,21 @@
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import {
-  createGeoJsonCircle,
-  getHazardRadiusKm,
   INDONESIA_MAP_BOUNDS,
   type NearestHazardAssessment,
 } from "@/lib/geo";
+import {
+  buildHazardZonesFeatureCollection,
+  createZonePopupElement,
+  type HazardZoneProperties,
+} from "@/components/map/hazardZones";
+import {
+  ensureHypsometricProtocolRegistered,
+  HYPSOMETRIC_ATTRIBUTION,
+  HYPSOMETRIC_TILE_URL,
+  TERRARIUM_DEM_TILE_URL,
+  TOPO_REFERENCE_OVERLAY_URL,
+} from "@/components/map/hypsometricProtocol";
 import {
   createHazardPopupElement,
   createReportPopupElement,
@@ -54,9 +64,11 @@ interface GeologicalMapCanvasProps {
   is3DView: boolean;
   basemap: BasemapStyleId;
   activeWmsLayer: WmsLayerId | null;
+  showHazardZones?: boolean;
   pickLocationMode: boolean;
   motionPaused: boolean;
   onSelectHazard: (hazard: GeologicalHazard) => void;
+  onOpenHazardDetail?: (hazard: GeologicalHazard) => void;
   onSelectReport: (report: CommunityReport) => void;
   onMapPickLocation: (coords: Coordinates) => void;
 }
@@ -65,22 +77,87 @@ function resolveMapStyle(
   basemap: BasemapStyleId
 ): string | maplibregl.StyleSpecification {
   const isTopo = basemap === "esri-world-topo";
+  if (isTopo) {
+    ensureHypsometricProtocolRegistered();
+    return {
+      version: 8,
+      glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+      sources: {
+        "hypsometric-dem": {
+          type: "raster",
+          tiles: [HYPSOMETRIC_TILE_URL],
+          tileSize: 256,
+          maxzoom: 14,
+          attribution: HYPSOMETRIC_ATTRIBUTION,
+        },
+        "terrain-dem": {
+          type: "raster-dem",
+          tiles: [TERRARIUM_DEM_TILE_URL],
+          tileSize: 256,
+          encoding: "terrarium",
+          maxzoom: 14,
+        },
+        "topo-labels": {
+          type: "raster",
+          tiles: [TOPO_REFERENCE_OVERLAY_URL],
+          tileSize: 256,
+          maxzoom: 19,
+        },
+      },
+      layers: [
+        {
+          id: "background-base",
+          type: "background",
+          paint: {
+            "background-color": "#2F5E82",
+          },
+        },
+        {
+          id: "base-raster-layer",
+          type: "raster",
+          source: "hypsometric-dem",
+          minzoom: 0,
+          maxzoom: 19,
+          paint: {
+            "raster-opacity": 1,
+          },
+        },
+        {
+          id: "dem-hillshade-layer",
+          type: "hillshade",
+          source: "terrain-dem",
+          paint: {
+            "hillshade-exaggeration": 0.42,
+            "hillshade-illumination-direction": 315,
+            "hillshade-shadow-color": "#1E293B",
+            "hillshade-highlight-color": "#F8FAFC",
+            "hillshade-accent-color": "#334155",
+          },
+        },
+        {
+          id: "topo-reference-overlay",
+          type: "raster",
+          source: "topo-labels",
+          minzoom: 0,
+          maxzoom: 19,
+          paint: {
+            "raster-opacity": 0.85,
+          },
+        },
+      ],
+    };
+  }
+
   return {
     version: 8,
     glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
     sources: {
       "raster-tiles": {
         type: "raster",
-        tiles: isTopo
-          ? [
-              "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
-            ]
-          : ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
         tileSize: 256,
         maxzoom: 19,
-        attribution: isTopo
-          ? "Tiles © Esri, HERE, Garmin, USGS, OpenStreetMap contributors"
-          : "© OpenStreetMap contributors",
+        attribution: "© OpenStreetMap contributors",
       },
     },
     layers: [
@@ -192,9 +269,11 @@ export function GeologicalMapCanvas({
   is3DView,
   basemap,
   activeWmsLayer,
+  showHazardZones = true,
   pickLocationMode,
   motionPaused,
   onSelectHazard,
+  onOpenHazardDetail,
   onSelectReport,
   onMapPickLocation,
 }: GeologicalMapCanvasProps) {
@@ -207,6 +286,7 @@ export function GeologicalMapCanvas({
   const hazardsRef = useRef<GeologicalHazard[]>(hazards);
   const reportsRef = useRef<CommunityReport[]>(reports);
   const onSelectHazardRef = useRef(onSelectHazard);
+  const onOpenHazardDetailRef = useRef(onOpenHazardDetail);
   const onSelectReportRef = useRef(onSelectReport);
   const appliedBasemapRef = useRef<BasemapStyleId>(basemap);
   const previousSelectedHazardIdRef = useRef(selectedHazard?.id ?? null);
@@ -217,6 +297,7 @@ export function GeologicalMapCanvas({
   hazardsRef.current = hazards;
   reportsRef.current = reports;
   onSelectHazardRef.current = onSelectHazard;
+  onOpenHazardDetailRef.current = onOpenHazardDetail;
   onSelectReportRef.current = onSelectReport;
 
   const prefersReducedMotion = () =>
@@ -279,7 +360,7 @@ export function GeologicalMapCanvas({
     const openHazardPopup = (hazard: GeologicalHazard) => {
       popupRef.current?.remove();
       const content = createHazardPopupElement(hazard, () => {
-        onSelectHazardRef.current(hazard);
+        (onOpenHazardDetailRef.current ?? onSelectHazardRef.current)(hazard);
       });
       popupRef.current = new maplibregl.Popup({
         closeButton: true,
@@ -315,20 +396,39 @@ export function GeologicalMapCanvas({
       REPORT_POINTS_LAYER_ID,
     ];
 
+    const openZonePopup = (
+      lngLat: maplibregl.LngLatLike,
+      props: HazardZoneProperties
+    ) => {
+      popupRef.current?.remove();
+      const content = createZonePopupElement(props);
+      popupRef.current = new maplibregl.Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "310px",
+        offset: 12,
+        className: "geocare-map-popup",
+      })
+        .setLngLat(lngLat)
+        .setDOMContent(content)
+        .addTo(map);
+    };
+
     map.on("mousemove", (event) => {
       if (pickModeRef.current) {
         map.getCanvas().style.cursor = "crosshair";
         return;
       }
-      const existingLayers = interactiveLayerIds.filter((id) =>
-        Boolean(map.getLayer(id))
-      );
-      if (existingLayers.length === 0) {
+      const queryLayers = [
+        ...interactiveLayerIds,
+        RADIUS_FILL_LAYER_ID,
+      ].filter((id) => Boolean(map.getLayer(id)));
+      if (queryLayers.length === 0) {
         map.getCanvas().style.cursor = "";
         return;
       }
       const hits = map.queryRenderedFeatures(event.point, {
-        layers: existingLayers,
+        layers: queryLayers,
       });
       map.getCanvas().style.cursor = hits.length > 0 ? "pointer" : "";
     });
@@ -345,16 +445,27 @@ export function GeologicalMapCanvas({
       const existingLayers = interactiveLayerIds.filter((id) =>
         Boolean(map.getLayer(id))
       );
-      if (existingLayers.length === 0) {
+      const markerHits =
+        existingLayers.length > 0
+          ? map.queryRenderedFeatures(event.point, { layers: existingLayers })
+          : [];
+
+      if (markerHits.length === 0) {
+        if (map.getLayer(RADIUS_FILL_LAYER_ID)) {
+          const zoneHits = map.queryRenderedFeatures(event.point, {
+            layers: [RADIUS_FILL_LAYER_ID],
+          });
+          if (zoneHits.length > 0 && zoneHits[0].properties) {
+            openZonePopup(
+              event.lngLat,
+              zoneHits[0].properties as unknown as HazardZoneProperties
+            );
+          }
+        }
         return;
       }
 
-      const hits = map.queryRenderedFeatures(event.point, {
-        layers: existingLayers,
-      });
-      if (hits.length === 0) {
-        return;
-      }
+      const hits = markerHits;
 
       const topHit = hits[0];
       const layerId = topHit.layer.id;
@@ -649,13 +760,13 @@ export function GeologicalMapCanvas({
               ["linear"],
               ["zoom"],
               4,
-              0.78,
+              0.84,
               7,
-              0.92,
+              1.0,
               10,
-              1.04,
+              1.16,
               13,
-              1.12,
+              1.28,
             ],
           },
         });
@@ -880,67 +991,73 @@ export function GeologicalMapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || styleRevision === 0 || !map.isStyleLoaded()) {
+    if (!map || styleRevision === 0) {
       return;
     }
 
     const activeHazardForRadius =
       nearestAssessment?.hazard || selectedHazard || null;
 
-    const circleFeatures: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
-    let strokeColor = "#FB923C";
+    const zoneCollection = buildHazardZonesFeatureCollection(
+      hazards,
+      activeHazardForRadius
+    );
 
-    if (activeHazardForRadius) {
-      const radiusKm = getHazardRadiusKm(activeHazardForRadius);
-      if (radiusKm > 0) {
-        circleFeatures.push(
-          createGeoJsonCircle(activeHazardForRadius.coordinates, radiusKm)
-        );
-        strokeColor = getHazardVisualMeta(activeHazardForRadius).border;
-      }
-    }
+    const beforeMarkerLayerId = map.getLayer(HAZARD_CLUSTERS_LAYER_ID)
+      ? HAZARD_CLUSTERS_LAYER_ID
+      : undefined;
 
-    const circleCollection: GeoJSON.FeatureCollection = {
-      type: "FeatureCollection",
-      features: circleFeatures,
-    };
+    const visibility = showHazardZones ? "visible" : "none";
 
     const existingRadiusSource = map.getSource(
       RADIUS_SOURCE_ID
     ) as maplibregl.GeoJSONSource | undefined;
 
     if (existingRadiusSource) {
-      existingRadiusSource.setData(circleCollection);
+      existingRadiusSource.setData(zoneCollection);
       if (map.getLayer(RADIUS_FILL_LAYER_ID)) {
-        map.setPaintProperty(RADIUS_FILL_LAYER_ID, "fill-color", strokeColor);
+        map.setLayoutProperty(RADIUS_FILL_LAYER_ID, "visibility", visibility);
       }
       if (map.getLayer(RADIUS_LINE_LAYER_ID)) {
-        map.setPaintProperty(RADIUS_LINE_LAYER_ID, "line-color", strokeColor);
+        map.setLayoutProperty(RADIUS_LINE_LAYER_ID, "visibility", visibility);
       }
     } else {
       map.addSource(RADIUS_SOURCE_ID, {
         type: "geojson",
-        data: circleCollection,
+        data: zoneCollection,
       });
-      map.addLayer({
-        id: RADIUS_FILL_LAYER_ID,
-        type: "fill",
-        source: RADIUS_SOURCE_ID,
-        paint: {
-          "fill-color": strokeColor,
-          "fill-opacity": 0.18,
+      map.addLayer(
+        {
+          id: RADIUS_FILL_LAYER_ID,
+          type: "fill",
+          source: RADIUS_SOURCE_ID,
+          layout: {
+            visibility,
+          },
+          paint: {
+            "fill-color": ["get", "fillColor"],
+            "fill-opacity": ["get", "fillOpacity"],
+          },
         },
-      });
-      map.addLayer({
-        id: RADIUS_LINE_LAYER_ID,
-        type: "line",
-        source: RADIUS_SOURCE_ID,
-        paint: {
-          "line-color": strokeColor,
-          "line-width": 2.25,
-          "line-dasharray": [3, 2],
+        beforeMarkerLayerId
+      );
+      map.addLayer(
+        {
+          id: RADIUS_LINE_LAYER_ID,
+          type: "line",
+          source: RADIUS_SOURCE_ID,
+          layout: {
+            visibility,
+          },
+          paint: {
+            "line-color": ["get", "lineColor"],
+            "line-opacity": ["get", "lineOpacity"],
+            "line-width": 1.75,
+            "line-dasharray": [4, 2],
+          },
         },
-      });
+        beforeMarkerLayerId
+      );
     }
 
     const lineFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [];
@@ -977,22 +1094,32 @@ export function GeologicalMapCanvas({
         type: "geojson",
         data: lineCollection,
       });
-      map.addLayer({
-        id: HAVERSINE_LAYER_ID,
-        type: "line",
-        source: HAVERSINE_SOURCE_ID,
-        paint: {
-          "line-color": "#34D399",
-          "line-width": 2.5,
-          "line-dasharray": [2, 2],
+      map.addLayer(
+        {
+          id: HAVERSINE_LAYER_ID,
+          type: "line",
+          source: HAVERSINE_SOURCE_ID,
+          paint: {
+            "line-color": "#34D399",
+            "line-width": 2.5,
+            "line-dasharray": [2, 2],
+          },
         },
-      });
+        beforeMarkerLayerId
+      );
     }
-  }, [styleRevision, selectedHazard, userLocation, nearestAssessment]);
+  }, [
+    styleRevision,
+    hazards,
+    selectedHazard,
+    userLocation,
+    nearestAssessment,
+    showHazardZones,
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || styleRevision === 0) return;
 
     if (map.getLayer(WMS_LAYER_ID)) {
       map.removeLayer(WMS_LAYER_ID);
@@ -1011,19 +1138,41 @@ export function GeologicalMapCanvas({
       type: "raster",
       tiles: [tileUrl],
       tileSize: 256,
-      minzoom: 7,
+      minzoom: 4,
     });
 
-    map.addLayer({
-      id: WMS_LAYER_ID,
-      type: "raster",
-      source: WMS_SOURCE_ID,
-      minzoom: 7,
-      paint: {
-        "raster-opacity": 0.72,
+    const beforeLayerId = map.getLayer(RADIUS_FILL_LAYER_ID)
+      ? RADIUS_FILL_LAYER_ID
+      : map.getLayer(HAZARD_CLUSTERS_LAYER_ID)
+        ? HAZARD_CLUSTERS_LAYER_ID
+        : undefined;
+
+    map.addLayer(
+      {
+        id: WMS_LAYER_ID,
+        type: "raster",
+        source: WMS_SOURCE_ID,
+        minzoom: 4,
+        paint: {
+          "raster-opacity": 0.72,
+        },
       },
-    });
+      beforeLayerId
+    );
+
+    if (activeWmsLayer === "stakeholder_pvmbg:Jabar_Zonasi") {
+      map.flyTo({
+        center: [107.6, -6.9],
+        zoom: Math.max(map.getZoom(), 7.8),
+        speed: 1.4,
+        essential: true,
+      });
+    }
   }, [activeWmsLayer, styleRevision]);
+
+  const activeWmsMeta = activeWmsLayer
+    ? PVMBG_WMS_LAYERS.find((l) => l.id === activeWmsLayer)
+    : null;
 
   return (
     <div className="geocare-map-shell relative h-full w-full bg-tactical-canvas">
@@ -1032,6 +1181,15 @@ export function GeologicalMapCanvas({
         className={`h-full w-full ${pickLocationMode ? "cursor-crosshair" : ""}`}
         aria-label="Peta interaktif 3D pemantauan bahaya geologi Indonesia"
       />
+      {activeWmsMeta && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute left-1/2 top-4 z-20 -translate-x-1/2 rounded-full border border-emerald-500/60 bg-[#0B1120]/95 px-4 py-1.5 text-xs font-semibold text-emerald-300 shadow-lg backdrop-blur-sm"
+        >
+          Layer KRB Aktif: {activeWmsMeta.label} · Cek tombol Legenda untuk grafik resmi PVMBG
+        </div>
+      )}
       {pickLocationMode && (
         <div
           role="status"

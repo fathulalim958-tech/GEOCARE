@@ -105,7 +105,32 @@
   color: #34d399 !important;
 }
 
+@keyframes geocare-dropdown-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.geocare-dropdown-panel {
+  animation: geocare-dropdown-in 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geocare-dropdown-panel {
+    animation: none;
+  }
+}
+
 /* Dark navy popup styling matching GEoCARE tactical theme */
+.geocare-map-popup {
+  max-width: calc(100vw - 24px) !important;
+}
+
 .geocare-map-popup .maplibregl-popup-content {
   background: #0b1120 !important;
   color: #f8fafc !important;
@@ -144,15 +169,15 @@
   border-left-color: #0b1120 !important;
 }
 
-/* Offset MapLibre zoom/compass and compact attribution on wide screens so floating panels and bottom pill bar never overlap them. */
-@media (min-width: 1280px) {
+/* Offset MapLibre zoom/compass and compact attribution on desktop screens so floating panels and bottom pill bar never overlap them. */
+@media (min-width: 1024px) {
   .geocare-map-shell .maplibregl-ctrl-bottom-right {
-    right: 404px;
+    right: 374px;
     bottom: 78px;
   }
 
   .geocare-map-shell .maplibregl-ctrl-top-left {
-    left: 364px;
+    left: 344px;
     top: 14px;
   }
 
@@ -166,5 +191,15 @@
     .geocare-map-shell
     .maplibregl-ctrl-bottom-right {
     right: 14px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .geocare-map-shell .maplibregl-ctrl-bottom-right {
+    right: 404px;
+  }
+
+  .geocare-map-shell .maplibregl-ctrl-top-left {
+    left: 364px;
   }
 }

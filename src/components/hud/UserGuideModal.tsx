@@ -3,17 +3,32 @@
 import React, { useEffect, useRef } from "react";
 import { Compass, MessageSquare, Mountain, ShieldCheck, X } from "lucide-react";
 
+export type GuideSection = "usage" | "mitigation" | "about";
+
 interface UserGuideModalProps {
   open: boolean;
+  initialSection?: GuideSection;
   onClose: () => void;
 }
 
-export function UserGuideModal({ open, onClose }: UserGuideModalProps) {
+export function UserGuideModal({
+  open,
+  initialSection = "usage",
+  onClose,
+}: UserGuideModalProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mitigationRef = useRef<HTMLDivElement | null>(null);
+  const aboutRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     closeButtonRef.current?.focus();
+
+    if (initialSection === "mitigation") {
+      mitigationRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } else if (initialSection === "about") {
+      aboutRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -22,7 +37,7 @@ export function UserGuideModal({ open, onClose }: UserGuideModalProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, initialSection, onClose]);
 
   if (!open) {
     return null;
@@ -78,13 +93,16 @@ export function UserGuideModal({ open, onClose }: UserGuideModalProps) {
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-tactical-canvas p-3.5">
+          <div
+            ref={mitigationRef}
+            className="rounded-xl border border-slate-800 bg-tactical-canvas p-3.5"
+          >
             <div className="flex items-center gap-2 text-sm font-bold text-tactical-ink">
               <Compass
                 className="h-4 w-4 shrink-0 text-amber-300"
                 aria-hidden="true"
               />
-              <span>Cek Radius Aman Haversine</span>
+              <span>Mitigasi Bencana &amp; Radius Aman Haversine</span>
             </div>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-tactical-secondary">
               Gunakan tombol <strong>Cek GPS</strong>, <strong>Klik Peta</strong>, atau <strong>Uji Lokasi</strong> pada bar di bawah peta untuk mengukur jarak garis lurus ke pusat bahaya terdekat dan memvisualisasikan poligon zona larangan.
@@ -105,10 +123,13 @@ export function UserGuideModal({ open, onClose }: UserGuideModalProps) {
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl border border-alert-waspadaEdge/70 bg-alert-waspadaBg/60 p-3.5 text-[13px] leading-relaxed text-alert-waspadaText">
+        <div
+          ref={aboutRef}
+          className="mt-4 rounded-xl border border-alert-waspadaEdge/70 bg-alert-waspadaBg/60 p-3.5 text-[13px] leading-relaxed text-alert-waspadaText"
+        >
           <div className="flex items-center gap-2 font-bold">
             <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Kebijakan Non-Prediktif &amp; Atribusi PVMBG</span>
+            <span>Tentang GEOCARE &amp; Kebijakan PVMBG</span>
           </div>
           <p className="mt-1">
             Aplikasi ini bukan kanal peringatan resmi PVMBG. Asisten AI GEOCARE dibatasi secara ketat hanya untuk edukasi kesiapsiagaan dan dilarang memprediksi waktu letusan, menaksir gempa berikutnya, atau mengubah status resmi yang ditetapkan oleh MAGMA Indonesia (PVMBG).
