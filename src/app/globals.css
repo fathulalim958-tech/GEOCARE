@@ -7,6 +7,8 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --font-plus-jakarta: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-jetbrains-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
   html,
