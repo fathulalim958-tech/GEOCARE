@@ -17,8 +17,8 @@ const OPEN_SKY_API_URL = "https://opensky-network.org/api/states/all";
 const OPEN_SKY_TOKEN_URL =
   "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token";
 const TOKEN_REFRESH_MARGIN_SECONDS = 30;
-const REQUEST_TIMEOUT_MS = 20_000;
-const TOKEN_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = process.env.VERCEL ? 4_500 : 12_000;
+const TOKEN_TIMEOUT_MS = process.env.VERCEL ? 5_000 : 15_000;
 const MAX_BACKOFF_SECONDS = 300;
 const BASE_BACKOFF_SECONDS = 30;
 
@@ -248,42 +248,46 @@ function cacheFeed(feed: FlightFeed, ttlSeconds: number): FlightFeed {
   return feed;
 }
 
-async function fetchAirplanesLiveFallback(): Promise<{
+async function fetchPublicAdsbProvider(
+  name: string,
+  buildUrl: (lat: number, lon: number) => string,
+  centers: [number, number][]
+): Promise<{
+  provider: string;
   flights: FlightPosition[];
   rawStateCount: number;
   ignoredStateCount: number;
 } | null> {
-  // 4 overlapping 250 NM centers spanning the Indonesian archipelago
-  const centers: [number, number][] = [
-    [-0.5, 101.0], // Sumatra
-    [-7.3, 110.5], // Java & Bali
-    [-0.5, 117.5], // Kalimantan & Sulawesi
-    [-3.5, 129.0], // Maluku & western Papua
-  ];
-
   const nowSeconds = Math.floor(Date.now() / 1000);
   const unique = new Map<string, FlightPosition>();
   let rawStateCount = 0;
   let ignoredStateCount = 0;
   let anySuccess = false;
+  const failures: string[] = [];
 
   const results = await Promise.allSettled(
     centers.map(async ([lat, lon]) => {
-      const res = await fetch(
-        `https://api.airplanes.live/v2/point/${lat}/${lon}/250`,
-        {
-          headers: { Accept: "application/json" },
-          cache: "no-store",
-          signal: AbortSignal.timeout(6000),
-        }
-      );
+      const res = await fetch(buildUrl(lat, lon), {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "GEoCARE/1.0 (Geological Hazard Monitoring)",
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5500),
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as { ac?: Record<string, unknown>[] };
     })
   );
 
   for (const r of results) {
-    if (r.status !== "fulfilled" || !Array.isArray(r.value.ac)) continue;
+    if (r.status !== "fulfilled") {
+      failures.push(
+        r.reason instanceof Error ? r.reason.message : String(r.reason)
+      );
+      continue;
+    }
+    if (!Array.isArray(r.value.ac)) continue;
     anySuccess = true;
     for (const ac of r.value.ac) {
       rawStateCount += 1;
@@ -309,15 +313,16 @@ async function fetchAirplanesLiveFallback(): Promise<{
       }
 
       const positionTime = Math.floor(nowSeconds - Math.max(0, seenPos));
-      if (nowSeconds - positionTime > FLIGHT_FRESHNESS_CONFIG.retainMaxAgeSeconds) {
+      if (
+        nowSeconds - positionTime >
+        FLIGHT_FRESHNESS_CONFIG.retainMaxAgeSeconds
+      ) {
         ignoredStateCount += 1;
         continue;
       }
 
-      const altBaroFt =
-        typeof ac.alt_baro === "number" ? ac.alt_baro : null;
-      const altGeomFt =
-        typeof ac.alt_geom === "number" ? ac.alt_geom : null;
+      const altBaroFt = typeof ac.alt_baro === "number" ? ac.alt_baro : null;
+      const altGeomFt = typeof ac.alt_geom === "number" ? ac.alt_geom : null;
       const gsKnots = typeof ac.gs === "number" ? ac.gs : null;
       const track =
         typeof ac.track === "number" && ac.track >= 0 && ac.track <= 360
@@ -329,7 +334,8 @@ async function fetchAirplanesLiveFallback(): Promise<{
         typeof ac.flight === "string" && ac.flight.trim().length > 0
           ? ac.flight.trim()
           : null;
-      const onGround = ac.alt_baro === "ground" ? true : altBaroFt !== null ? false : null;
+      const onGround =
+        ac.alt_baro === "ground" ? true : altBaroFt !== null ? false : null;
 
       const cls = classifyFlightFreshness(positionTime, nowSeconds);
       const flight: FlightPosition = {
@@ -363,15 +369,54 @@ async function fetchAirplanesLiveFallback(): Promise<{
     }
   }
 
-  if (!anySuccess) return null;
+  if (!anySuccess) {
+    logAdsbEvent({
+      level: "warn",
+      event: "fallback_provider_failed",
+      provider: name,
+      failures: failures.slice(0, 4),
+    });
+    return null;
+  }
 
   return {
+    provider: name,
     flights: [...unique.values()].sort((a, b) =>
       (a.callsign ?? a.icao24).localeCompare(b.callsign ?? b.icao24)
     ),
     rawStateCount,
     ignoredStateCount,
   };
+}
+
+async function fetchPublicAdsbFallback() {
+  // 4 overlapping 250 NM centers spanning the Indonesian archipelago
+  const centers: [number, number][] = [
+    [-0.5, 101.0], // Sumatra
+    [-7.3, 110.5], // Java & Bali
+    [-0.5, 117.5], // Kalimantan & Sulawesi
+    [-3.5, 129.0], // Maluku & western Papua
+  ];
+
+  // Try adsb.lol first (fast, open, cloud-friendly), then airplanes.live, then adsb.fi
+  const providers: [string, (lat: number, lon: number) => string][] = [
+    ["adsb.lol", (lat, lon) => `https://api.adsb.lol/v2/point/${lat}/${lon}/250`],
+    [
+      "airplanes.live",
+      (lat, lon) => `https://api.airplanes.live/v2/point/${lat}/${lon}/250`,
+    ],
+    [
+      "adsb.fi",
+      (lat, lon) =>
+        `https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/250`,
+    ],
+  ];
+
+  for (const [name, buildUrl] of providers) {
+    const res = await fetchPublicAdsbProvider(name, buildUrl, centers);
+    if (res && res.flights.length > 0) return res;
+  }
+  return null;
 }
 
 async function requestStates(accessToken: string | null): Promise<Response> {
@@ -568,6 +613,10 @@ async function fetchFlightFeed(): Promise<FlightFeed> {
     const isTimeout =
       error instanceof Error &&
       (error.name === "TimeoutError" || error.name === "AbortError");
+    const errorCause =
+      error instanceof Error && "cause" in error && error.cause
+        ? String((error.cause as { code?: string; message?: string }).code ?? error.cause)
+        : undefined;
     logAdsbEvent({
       level: "error",
       event: isTimeout ? "timeout" : "network_error",
@@ -575,10 +624,11 @@ async function fetchFlightFeed(): Promise<FlightFeed> {
       backoffSeconds,
       authMode,
       errorName: error instanceof Error ? error.name : "UnknownError",
+      errorCause,
     });
 
-    // Automatic fallback to airplanes.live when OpenSky is blocked/unreachable (e.g. cloud/Vercel IPs)
-    const fallbackData = await fetchAirplanesLiveFallback().catch(() => null);
+    // Automatic fallback to open ADS-B feeds when OpenSky is blocked/unreachable on Vercel
+    const fallbackData = await fetchPublicAdsbFallback().catch(() => null);
     if (fallbackData && fallbackData.flights.length > 0) {
       const nowSeconds = Math.floor(Date.now() / 1000);
       const counts = computeFlightCounts(fallbackData.flights, nowSeconds);
@@ -595,7 +645,8 @@ async function fetchFlightFeed(): Promise<FlightFeed> {
 
       logAdsbEvent({
         level: "info",
-        event: "fallback_airplanes_live_ok",
+        event: "fallback_adsb_ok",
+        provider: fallbackData.provider,
         indonesiaFlightCount: fallbackData.flights.length,
         rawStateCount: fallbackData.rawStateCount,
         counts,
