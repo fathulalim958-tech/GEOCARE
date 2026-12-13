@@ -1,4 +1,5 @@
 import { INDONESIA_MAP_BOUNDS } from "@/lib/geo";
+import { isWithinIndonesiaPolygon } from "@/lib/indonesia-boundary";
 import {
   classifyFlightFreshness,
   computeFlightCounts,
@@ -247,6 +248,132 @@ function cacheFeed(feed: FlightFeed, ttlSeconds: number): FlightFeed {
   return feed;
 }
 
+async function fetchAirplanesLiveFallback(): Promise<{
+  flights: FlightPosition[];
+  rawStateCount: number;
+  ignoredStateCount: number;
+} | null> {
+  // 4 overlapping 250 NM centers spanning the Indonesian archipelago
+  const centers: [number, number][] = [
+    [-0.5, 101.0], // Sumatra
+    [-7.3, 110.5], // Java & Bali
+    [-0.5, 117.5], // Kalimantan & Sulawesi
+    [-3.5, 129.0], // Maluku & western Papua
+  ];
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const unique = new Map<string, FlightPosition>();
+  let rawStateCount = 0;
+  let ignoredStateCount = 0;
+  let anySuccess = false;
+
+  const results = await Promise.allSettled(
+    centers.map(async ([lat, lon]) => {
+      const res = await fetch(
+        `https://api.airplanes.live/v2/point/${lat}/${lon}/250`,
+        {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as { ac?: Record<string, unknown>[] };
+    })
+  );
+
+  for (const r of results) {
+    if (r.status !== "fulfilled" || !Array.isArray(r.value.ac)) continue;
+    anySuccess = true;
+    for (const ac of r.value.ac) {
+      rawStateCount += 1;
+      const hex =
+        typeof ac.hex === "string" ? ac.hex.trim().toLowerCase() : null;
+      const lat = typeof ac.lat === "number" ? ac.lat : null;
+      const lon = typeof ac.lon === "number" ? ac.lon : null;
+      const seenPos =
+        typeof ac.seen_pos === "number" && Number.isFinite(ac.seen_pos)
+          ? ac.seen_pos
+          : null;
+
+      if (
+        !hex ||
+        !/^[a-f0-9]{6}$/.test(hex) ||
+        lat === null ||
+        lon === null ||
+        seenPos === null ||
+        !isWithinIndonesiaPolygon({ latitude: lat, longitude: lon })
+      ) {
+        ignoredStateCount += 1;
+        continue;
+      }
+
+      const positionTime = Math.floor(nowSeconds - Math.max(0, seenPos));
+      if (nowSeconds - positionTime > FLIGHT_FRESHNESS_CONFIG.retainMaxAgeSeconds) {
+        ignoredStateCount += 1;
+        continue;
+      }
+
+      const altBaroFt =
+        typeof ac.alt_baro === "number" ? ac.alt_baro : null;
+      const altGeomFt =
+        typeof ac.alt_geom === "number" ? ac.alt_geom : null;
+      const gsKnots = typeof ac.gs === "number" ? ac.gs : null;
+      const track =
+        typeof ac.track === "number" && ac.track >= 0 && ac.track <= 360
+          ? Number((ac.track === 360 ? 0 : ac.track).toFixed(1))
+          : null;
+      const baroRateFpm =
+        typeof ac.baro_rate === "number" ? ac.baro_rate : null;
+      const callsign =
+        typeof ac.flight === "string" && ac.flight.trim().length > 0
+          ? ac.flight.trim()
+          : null;
+      const onGround = ac.alt_baro === "ground" ? true : altBaroFt !== null ? false : null;
+
+      const cls = classifyFlightFreshness(positionTime, nowSeconds);
+      const flight: FlightPosition = {
+        icao24: hex,
+        callsign,
+        originCountry: null,
+        latitude: lat,
+        longitude: lon,
+        positionTime,
+        lastContactTime: positionTime,
+        barometricAltitudeMeters:
+          altBaroFt !== null ? Math.round(altBaroFt * 0.3048) : null,
+        geometricAltitudeMeters:
+          altGeomFt !== null ? Math.round(altGeomFt * 0.3048) : null,
+        groundSpeedMetersPerSecond:
+          gsKnots !== null ? Number((gsKnots * 0.514444).toFixed(2)) : null,
+        trackDegrees: track,
+        verticalRateMetersPerSecond:
+          baroRateFpm !== null
+            ? Number((baroRateFpm * 0.00508).toFixed(2))
+            : null,
+        onGround,
+        positionSource: 0,
+        ...cls,
+      };
+
+      const prev = unique.get(hex);
+      if (!prev || flight.positionTime > prev.positionTime) {
+        unique.set(hex, flight);
+      }
+    }
+  }
+
+  if (!anySuccess) return null;
+
+  return {
+    flights: [...unique.values()].sort((a, b) =>
+      (a.callsign ?? a.icao24).localeCompare(b.callsign ?? b.icao24)
+    ),
+    rawStateCount,
+    ignoredStateCount,
+  };
+}
+
 async function requestStates(accessToken: string | null): Promise<Response> {
   const bounds = INDONESIA_MAP_BOUNDS;
   const params = new URLSearchParams({
@@ -449,6 +576,58 @@ async function fetchFlightFeed(): Promise<FlightFeed> {
       authMode,
       errorName: error instanceof Error ? error.name : "UnknownError",
     });
+
+    // Automatic fallback to airplanes.live when OpenSky is blocked/unreachable (e.g. cloud/Vercel IPs)
+    const fallbackData = await fetchAirplanesLiveFallback().catch(() => null);
+    if (fallbackData && fallbackData.flights.length > 0) {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const counts = computeFlightCounts(fallbackData.flights, nowSeconds);
+      const successIso = new Date().toISOString();
+      consecutiveFailures = 0;
+
+      lastGoodSnapshot = {
+        flights: fallbackData.flights,
+        snapshotTime: nowSeconds,
+        lastSuccessfulFetchAt: successIso,
+        rawStateCount: fallbackData.rawStateCount,
+        ignoredStateCount: fallbackData.ignoredStateCount,
+      };
+
+      logAdsbEvent({
+        level: "info",
+        event: "fallback_airplanes_live_ok",
+        indonesiaFlightCount: fallbackData.flights.length,
+        rawStateCount: fallbackData.rawStateCount,
+        counts,
+      });
+
+      const fbFeed: FlightFeed = {
+        status: "AVAILABLE",
+        connectionStatus:
+          counts.currentFlightCount > 0
+            ? "CONNECTED"
+            : counts.delayedFlightCount > 0
+              ? "DEGRADED"
+              : "STALE",
+        flights: fallbackData.flights,
+        counts,
+        snapshotTime: nowSeconds,
+        lastSuccessfulFetchAt: successIso,
+        lastAttemptAt: attemptIso,
+        fetchedAt: successIso,
+        refreshAfterSeconds: 45,
+        retryAfterSeconds: null,
+        authMode,
+        cacheHit: false,
+        isFallbackSnapshot: true,
+        remainingCredits: null,
+        rawStateCount: fallbackData.rawStateCount,
+        ignoredStateCount: fallbackData.ignoredStateCount,
+        error: null,
+      };
+      return cacheFeed(fbFeed, 45);
+    }
+
     const feed = buildFallbackFeed(
       "UNAVAILABLE",
       authMode,
