@@ -21,10 +21,14 @@ const TOKEN_SAFETY_BUFFER_MS = 5 * 60 * 1000;
 const DEFAULT_BASE_URL = "https://vsi.esdm.go.id/data";
 const TOKEN_CACHE_FILE = path.join(process.cwd(), ".cache", "magma-token.json");
 
+function stripEnvQuotes(value: string | undefined): string {
+  return (value ?? "").trim().replace(/^["']|["']$/g, "").trim();
+}
+
 export function getMagmaApiBaseUrl(): string {
   const configured =
-    process.env.MAGMA_API_BASE_URL ||
-    process.env.MAGMA_BASE_URL ||
+    stripEnvQuotes(process.env.MAGMA_API_BASE_URL) ||
+    stripEnvQuotes(process.env.MAGMA_BASE_URL) ||
     DEFAULT_BASE_URL;
   return configured.replace(/\/+$/, "");
 }
@@ -138,6 +142,15 @@ class MagmaTokenManager {
     tokenExpiresAt: string | null;
     authCountLastHour: number;
   } {
+    const envToken = stripEnvQuotes(process.env.MAGMA_BEARER_TOKEN);
+    if (envToken) {
+      return {
+        hasCachedToken: true,
+        tokenExpiresAt: null,
+        authCountLastHour: 0,
+      };
+    }
+
     const now = Date.now();
     const history = (this.state?.auth_history_ms ?? []).filter(
       (ts) => now - ts < ONE_HOUR_MS
@@ -155,6 +168,11 @@ class MagmaTokenManager {
   }
 
   public async getValidBearerToken(): Promise<string> {
+    const envToken = stripEnvQuotes(process.env.MAGMA_BEARER_TOKEN);
+    if (envToken) {
+      return envToken;
+    }
+
     const now = Date.now();
     if (this.hasUsableToken(now) && this.state) {
       return this.state.token;
@@ -189,8 +207,8 @@ class MagmaTokenManager {
       );
     }
 
-    const appId = process.env.MAGMA_APP_ID?.trim();
-    const secretKey = process.env.MAGMA_SECRET_KEY?.trim();
+    const appId = stripEnvQuotes(process.env.MAGMA_APP_ID);
+    const secretKey = stripEnvQuotes(process.env.MAGMA_SECRET_KEY);
 
     if (!appId || !secretKey) {
       throw new Error(
