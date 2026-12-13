@@ -3,6 +3,7 @@ import { getOpenSkyFlightFeed } from "@/services/flights/openSky";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const maxDuration = 30;
 
 export async function GET() {
   const payload = await getOpenSkyFlightFeed();

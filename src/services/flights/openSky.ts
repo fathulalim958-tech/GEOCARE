@@ -16,7 +16,8 @@ const OPEN_SKY_API_URL = "https://opensky-network.org/api/states/all";
 const OPEN_SKY_TOKEN_URL =
   "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token";
 const TOKEN_REFRESH_MARGIN_SECONDS = 30;
-const REQUEST_TIMEOUT_MS = 12_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const TOKEN_TIMEOUT_MS = 20_000;
 const MAX_BACKOFF_SECONDS = 300;
 const BASE_BACKOFF_SECONDS = 30;
 
@@ -54,10 +55,14 @@ let lastGoodSnapshot: GoodSnapshot | null = null;
 let flightRequest: Promise<FlightFeed> | null = null;
 let consecutiveFailures = 0;
 
+function stripQuotes(value: string): string {
+  return value.trim().replace(/^["']|["']$/g, "").trim();
+}
+
 function getCredentials(): { clientId: string; clientSecret: string } {
   return {
-    clientId: process.env.OPENSKY_CLIENT_ID?.trim() ?? "",
-    clientSecret: process.env.OPENSKY_CLIENT_SECRET?.trim() ?? "",
+    clientId: stripQuotes(process.env.OPENSKY_CLIENT_ID ?? ""),
+    clientSecret: stripQuotes(process.env.OPENSKY_CLIENT_SECRET ?? ""),
   };
 }
 
@@ -125,7 +130,7 @@ async function getAccessToken(
       client_secret: credentials.clientSecret,
     }),
     cache: "no-store",
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   });
 
   if (!response.ok) {
