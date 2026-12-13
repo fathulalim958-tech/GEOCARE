@@ -7,6 +7,8 @@ import {
   FileText,
   ListFilter,
   Map as MapIcon,
+  Plane,
+  Route,
   Sparkles,
   Wind,
 } from "lucide-react";
@@ -14,6 +16,7 @@ import {
   assessNearestHazard,
   isWithinIndonesiaMapBounds,
 } from "@/lib/geo";
+import { AircraftDetailPanel } from "@/components/flights/AircraftDetailPanel";
 import { BottomAttributionBar } from "@/components/hud/BottomAttributionBar";
 import { TopHudBar } from "@/components/hud/TopHudBar";
 import {
@@ -33,6 +36,15 @@ import {
 } from "@/components/panels/HazardFeedPanel";
 import { IncidentReportsPanel } from "@/components/panels/IncidentReportsPanel";
 import { RightWorkspacePanel } from "@/components/panels/RightWorkspacePanel";
+import {
+  classifyFlightFreshness,
+  computeFlightCounts,
+} from "@/services/flights/normalization";
+import {
+  appendFlightSamples,
+  buildFlightRouteCollection,
+  type FlightTrackHistory,
+} from "@/services/flights/trackHistory";
 import type {
   CommunityReport,
   Coordinates,
@@ -41,6 +53,11 @@ import type {
   GeologyApiResponse,
   LocationAwarenessResult,
 } from "@/types/geology";
+import type {
+  AdsbConnectionStatus,
+  FlightFeed,
+  FlightPosition,
+} from "@/types/flights";
 
 interface CommandCenterShellProps {
   initialGeology: GeologyApiResponse;
@@ -53,6 +70,32 @@ const BASEMAP_SEQUENCE: BasemapStyleId[] = [
   "esri-world-topo",
   "osm-standard",
 ];
+
+const EMPTY_FLIGHT_FEED: FlightFeed = {
+  status: "UNAVAILABLE",
+  connectionStatus: "UPDATING",
+  flights: [],
+  counts: {
+    currentFlightCount: 0,
+    delayedFlightCount: 0,
+    staleFlightCount: 0,
+    airborneCount: 0,
+    onGroundCount: 0,
+  },
+  snapshotTime: null,
+  lastSuccessfulFetchAt: null,
+  lastAttemptAt: null,
+  fetchedAt: null,
+  refreshAfterSeconds: 900,
+  retryAfterSeconds: null,
+  authMode: "ANONYMOUS",
+  cacheHit: false,
+  isFallbackSnapshot: false,
+  remainingCredits: null,
+  rawStateCount: 0,
+  ignoredStateCount: 0,
+  error: null,
+};
 
 export function CommandCenterShell({
   initialGeology,
@@ -91,14 +134,24 @@ export function CommandCenterShell({
   const [pickLocationMode, setPickLocationMode] = useState<boolean>(false);
 
   const [is3DView, setIs3DView] = useState<boolean>(false);
-  const [basemap, setBasemap] = useState<BasemapStyleId>("osm-standard");
+  const [basemap, setBasemap] = useState<BasemapStyleId>("esri-world-topo");
   const [activeWmsLayer, setActiveWmsLayer] = useState<WmsLayerId | null>(null);
   const [showHazardZones, setShowHazardZones] = useState<boolean>(true);
-  const [showWindLayer, setShowWindLayer] = useState<boolean>(false);
+  const [showWindLayer, setShowWindLayer] = useState<boolean>(true);
+  const [showFlightMarkers, setShowFlightMarkers] = useState<boolean>(false);
+  const [showFlightRoutes, setShowFlightRoutes] = useState<boolean>(false);
+  const [flightFeed, setFlightFeed] = useState<FlightFeed>(EMPTY_FLIGHT_FEED);
+  const [isLoadingFlights, setIsLoadingFlights] = useState<boolean>(false);
+  const [flightHistory, setFlightHistory] = useState<FlightTrackHistory>({});
+  const [selectedFlightId, setSelectedFlightId] = useState<string | null>(null);
+  const lastSeenFlightRef = useRef<FlightPosition | null>(null);
+  const [flightClock, setFlightClock] = useState(() =>
+    Math.floor(Date.now() / 1000)
+  );
   const [motionPaused] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("map");
-  const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
-  const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(true);
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(false);
+  const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(false);
   const [rightPanelMode, setRightPanelMode] = useState<"ai" | "reports">("ai");
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [guideSection, setGuideSection] = useState<GuideSection>("usage");
@@ -108,6 +161,228 @@ export function CommandCenterShell({
     nonce: number;
   } | null>(null);
   const guideTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!showFlightMarkers && !showFlightRoutes) return;
+
+    let active = true;
+    let timer: number | null = null;
+    let controller: AbortController | null = null;
+    let refreshAfterSeconds = 900;
+
+    const pollFlights = async () => {
+      controller = new AbortController();
+      setIsLoadingFlights(true);
+      try {
+        const response = await fetch("/api/flights", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const feed = (await response.json()) as FlightFeed;
+        if (!response.ok) {
+          throw new Error(
+            feed.error ?? `Flight API gagal (HTTP ${response.status}).`
+          );
+        }
+        if (!active) return;
+
+        setFlightFeed(feed);
+        refreshAfterSeconds = Math.max(30, feed.refreshAfterSeconds);
+        if (feed.status === "AVAILABLE") {
+          setFlightHistory((history) =>
+            appendFlightSamples(
+              history,
+              feed.flights,
+              Math.floor(Date.now() / 1000)
+            )
+          );
+        }
+      } catch (error) {
+        if (controller.signal.aborted || !active) return;
+        const attemptIso = new Date().toISOString();
+        setFlightFeed((current) => {
+          const hasSnapshot = current.flights.length > 0;
+          return {
+            ...current,
+            status: "UNAVAILABLE",
+            connectionStatus: hasSnapshot ? "STALE" : "UNAVAILABLE",
+            lastAttemptAt: attemptIso,
+            isFallbackSnapshot: hasSnapshot,
+            error:
+              error instanceof Error
+                ? "Tidak dapat terhubung ke layanan data penerbangan."
+                : "Tidak dapat menghubungi layanan ADS-B.",
+          };
+        });
+        refreshAfterSeconds = 60;
+      } finally {
+        if (active) {
+          setIsLoadingFlights(false);
+          timer = window.setTimeout(
+            () => void pollFlights(),
+            refreshAfterSeconds * 1000
+          );
+        }
+      }
+    };
+
+    void pollFlights();
+    return () => {
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [showFlightMarkers, showFlightRoutes]);
+
+  useEffect(() => {
+    if (!showFlightMarkers && !showFlightRoutes) return;
+    setFlightClock(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(
+      () => setFlightClock(Math.floor(Date.now() / 1000)),
+      15_000
+    );
+    return () => window.clearInterval(timer);
+  }, [showFlightMarkers, showFlightRoutes]);
+
+  const displayedFlights = useMemo(
+    () =>
+      flightFeed.flights.map((flight) => {
+        const cls = classifyFlightFreshness(flight.positionTime, flightClock);
+        return {
+          ...flight,
+          ...cls,
+        };
+      }),
+    [flightClock, flightFeed.flights]
+  );
+
+  const flightCounts = useMemo(
+    () => computeFlightCounts(displayedFlights, flightClock),
+    [displayedFlights, flightClock]
+  );
+  const currentFlightCount = flightCounts.currentFlightCount;
+
+  const adsbConnectionStatus = useMemo<AdsbConnectionStatus>(() => {
+    if (isLoadingFlights && displayedFlights.length === 0) return "UPDATING";
+    if (
+      flightFeed.status === "UNAVAILABLE" ||
+      flightFeed.status === "RATE_LIMITED" ||
+      flightFeed.status === "UNCONFIGURED"
+    ) {
+      if (displayedFlights.length === 0) return "UNAVAILABLE";
+      return flightCounts.currentFlightCount + flightCounts.delayedFlightCount > 0
+        ? "DEGRADED"
+        : "STALE";
+    }
+    if (displayedFlights.length === 0) return "EMPTY";
+    if (flightCounts.currentFlightCount > 0) return "CONNECTED";
+    if (flightCounts.delayedFlightCount > 0) return "DEGRADED";
+    return "STALE";
+  }, [
+    isLoadingFlights,
+    flightFeed.status,
+    displayedFlights.length,
+    flightCounts,
+  ]);
+
+  const adsbStatusDisplay = useMemo(() => {
+    const activeTotal =
+      flightCounts.currentFlightCount + flightCounts.delayedFlightCount;
+    const fmt = (iso: string | null) =>
+      iso
+        ? new Date(iso).toLocaleTimeString("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        : "—";
+    const tooltipLines = [
+      `Status ADS-B: ${adsbConnectionStatus}`,
+      `Fresh (≤30d): ${flightCounts.currentFlightCount} (Udara: ${flightCounts.airborneCount}, Darat: ${flightCounts.onGroundCount})`,
+      `Delayed (31–60d): ${flightCounts.delayedFlightCount}`,
+      `Stale (>60d): ${flightCounts.staleFlightCount}`,
+      `Terakhir berhasil: ${fmt(flightFeed.lastSuccessfulFetchAt)}`,
+      `Percobaan terakhir: ${fmt(flightFeed.lastAttemptAt)}`,
+    ];
+    if (flightFeed.error) tooltipLines.push(`Catatan: ${flightFeed.error}`);
+    const tooltip = tooltipLines.join("\n");
+
+    switch (adsbConnectionStatus) {
+      case "UPDATING":
+        return {
+          text: "Memperbarui data ADS-B...",
+          tone: "border-sky-500/50 text-sky-200",
+          tooltip,
+        };
+      case "CONNECTED":
+        return {
+          text: `${flightCounts.currentFlightCount} pesawat · ADS-B Connected`,
+          tone: "border-emerald-500/50 text-emerald-200",
+          tooltip,
+        };
+      case "DEGRADED":
+        return {
+          text: `${activeTotal} pesawat · Data terlambat`,
+          tone: "border-amber-500/60 text-amber-200",
+          tooltip,
+        };
+      case "STALE":
+        return {
+          text: `${flightCounts.staleFlightCount} pesawat · Data usang`,
+          tone: "border-orange-500/60 text-orange-200",
+          tooltip,
+        };
+      case "EMPTY":
+        return {
+          text: "0 pesawat · Tidak ada posisi terdeteksi",
+          tone: "border-slate-600 text-slate-200",
+          tooltip,
+        };
+      case "UNAVAILABLE":
+        return {
+          text: "ADS-B Unavailable · Koneksi API bermasalah",
+          tone: "border-rose-500/60 text-rose-200",
+          tooltip,
+        };
+    }
+  }, [adsbConnectionStatus, flightCounts, flightFeed]);
+
+  const handleSelectFlight = useCallback((icao24: string) => {
+    setSelectedFlightId((prev) => (prev === icao24 ? null : icao24));
+  }, []);
+
+  const selectedFlightMatch = useMemo(
+    () =>
+      selectedFlightId
+        ? displayedFlights.find((f) => f.icao24 === selectedFlightId) ?? null
+        : null,
+    [displayedFlights, selectedFlightId]
+  );
+
+  useEffect(() => {
+    if (selectedFlightMatch) {
+      lastSeenFlightRef.current = selectedFlightMatch;
+    } else if (!selectedFlightId) {
+      lastSeenFlightRef.current = null;
+    }
+  }, [selectedFlightMatch, selectedFlightId]);
+
+  const activeSelectedFlight =
+    selectedFlightMatch ??
+    (selectedFlightId &&
+    lastSeenFlightRef.current?.icao24 === selectedFlightId
+      ? lastSeenFlightRef.current
+      : null);
+
+  const selectedFlightTrack = useMemo(
+    () => (selectedFlightId ? flightHistory[selectedFlightId] ?? [] : []),
+    [flightHistory, selectedFlightId]
+  );
+
+  const flightRoutes = useMemo(
+    () => buildFlightRouteCollection(flightHistory, flightClock),
+    [flightClock, flightHistory]
+  );
 
   useEffect(() => {
     if (mobilePane === "map") {
@@ -490,19 +765,76 @@ export function CommandCenterShell({
             showWindLayer={showWindLayer}
             pickLocationMode={pickLocationMode}
             motionPaused={motionPaused}
+            flights={displayedFlights}
+            flightRoutes={flightRoutes}
+            selectedFlightId={selectedFlightId}
+            showFlightMarkers={showFlightMarkers}
+            showFlightRoutes={showFlightRoutes}
+            onSelectFlight={handleSelectFlight}
             onSelectHazard={handleSelectHazard}
             onOpenHazardDetail={handleOpenHazardDetail}
             onSelectReport={handleSelectReport}
             onMapPickLocation={handleApplyLocation}
           />
 
-          {/* Collapsible MapLegend + Arah Angin Toggle */}
+          {/* Map legend and optional overlays */}
           <div
             className={`absolute bottom-3 left-3 z-20 flex flex-wrap items-end gap-2 lg:bottom-[76px] ${
               leftSidebarOpen ? "lg:left-[348px] xl:left-[368px]" : "lg:left-3"
             }`}
           >
             <MapLegend activeWmsLayer={activeWmsLayer} />
+            <button
+              type="button"
+              onClick={() => setShowFlightMarkers((prev) => !prev)}
+              aria-pressed={showFlightMarkers}
+              title={
+                showFlightMarkers
+                  ? `Sembunyikan pesawat${
+                      isLoadingFlights
+                        ? " · memuat data"
+                        : flightFeed.status === "AVAILABLE"
+                          ? ` · ${currentFlightCount} terdeteksi`
+                          : ` · ${flightFeed.error ?? "data tidak tersedia"}`
+                    }`
+                  : "Tampilkan posisi pesawat ADS-B"
+              }
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-[13px] font-semibold shadow-xl transition-colors ${
+                showFlightMarkers
+                  ? "border-cyan-400/80 bg-tactical-panel text-cyan-300 hover:bg-tactical-elevated"
+                  : "border-tactical-border bg-tactical-panel text-tactical-muted hover:bg-tactical-elevated hover:text-tactical-ink"
+              }`}
+            >
+              <Plane className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Pesawat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFlightRoutes((prev) => !prev)}
+              aria-pressed={showFlightRoutes}
+              title={
+                showFlightRoutes
+                  ? "Sembunyikan jalur posisi yang terpantau selama sesi"
+                  : "Tampilkan jalur posisi yang terpantau selama sesi"
+              }
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-[13px] font-semibold shadow-xl transition-colors ${
+                showFlightRoutes
+                  ? "border-cyan-400/80 bg-tactical-panel text-cyan-300 hover:bg-tactical-elevated"
+                  : "border-tactical-border bg-tactical-panel text-tactical-muted hover:bg-tactical-elevated hover:text-tactical-ink"
+              }`}
+            >
+              <Route className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Jalur</span>
+            </button>
+            {(showFlightMarkers || showFlightRoutes) && (
+              <span
+                role="status"
+                title={adsbStatusDisplay.tooltip}
+                className={`max-w-[300px] truncate rounded-xl border bg-tactical-panel/95 px-3 py-2 text-[12px] font-medium shadow-xl ${adsbStatusDisplay.tone}`}
+              >
+                {adsbStatusDisplay.text}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setShowWindLayer((prev) => !prev)}
@@ -572,6 +904,26 @@ export function CommandCenterShell({
             />
           </div>
         </div>
+
+        {/* Aircraft Detail Panel (Desktop right side inside main / Mobile bottom sheet) */}
+        {activeSelectedFlight && (
+          <div
+            className={`fixed inset-x-2 bottom-16 z-30 md:bottom-4 lg:absolute lg:inset-x-auto lg:bottom-4 lg:top-4 lg:z-20 lg:w-[340px] xl:w-[360px] ${
+              rightSidebarOpen
+                ? "lg:right-[374px] xl:right-[404px]"
+                : "lg:right-4"
+            }`}
+          >
+            <AircraftDetailPanel
+              flight={activeSelectedFlight}
+              isNoLongerDetected={!selectedFlightMatch}
+              trackPoints={selectedFlightTrack}
+              showFlightRoutes={showFlightRoutes}
+              onToggleRoutes={() => setShowFlightRoutes((prev) => !prev)}
+              onClose={() => setSelectedFlightId(null)}
+            />
+          </div>
+        )}
 
         {/* Right Panel: AI Copilot OR Laporan Kejadian (strictly separated) */}
         <div

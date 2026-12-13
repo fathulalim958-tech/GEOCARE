@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import {
+  calculateHaversineKm,
   INDONESIA_MAP_BOUNDS,
   type NearestHazardAssessment,
 } from "@/lib/geo";
@@ -32,6 +33,7 @@ import type {
   Coordinates,
   GeologicalHazard,
 } from "@/types/geology";
+import type { FlightPosition } from "@/types/flights";
 
 export type BasemapStyleId =
   | "esri-world-topo"
@@ -54,6 +56,13 @@ export const PVMBG_WMS_LAYERS: { id: WmsLayerId; label: string }[] = [
 
 const WMS_SOURCE_ID = "pvmbg-wms-source";
 const WMS_LAYER_ID = "pvmbg-wms-layer";
+const FLIGHT_ROUTES_SOURCE_ID = "geocare-flight-routes-source";
+const FLIGHT_ROUTES_LAYER_ID = "geocare-flight-routes-layer";
+
+const EMPTY_FLIGHT_ROUTES: GeoJSON.FeatureCollection<GeoJSON.LineString> = {
+  type: "FeatureCollection",
+  features: [],
+};
 
 interface GeologicalMapCanvasProps {
   hazards: GeologicalHazard[];
@@ -73,6 +82,12 @@ interface GeologicalMapCanvasProps {
   onOpenHazardDetail?: (hazard: GeologicalHazard) => void;
   onSelectReport: (report: CommunityReport) => void;
   onMapPickLocation: (coords: Coordinates) => void;
+  flights?: FlightPosition[];
+  flightRoutes?: GeoJSON.FeatureCollection<GeoJSON.LineString>;
+  selectedFlightId?: string | null;
+  showFlightMarkers?: boolean;
+  showFlightRoutes?: boolean;
+  onSelectFlight?: (icao24: string) => void;
 }
 
 function resolveMapStyle(
@@ -279,10 +294,17 @@ export function GeologicalMapCanvas({
   onOpenHazardDetail,
   onSelectReport,
   onMapPickLocation,
+  flights = [],
+  flightRoutes,
+  selectedFlightId = null,
+  showFlightMarkers = false,
+  showFlightRoutes = false,
+  onSelectFlight,
 }: GeologicalMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const flightMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const pickModeRef = useRef<boolean>(pickLocationMode);
   const onMapPickRef = useRef(onMapPickLocation);
@@ -291,6 +313,7 @@ export function GeologicalMapCanvas({
   const onSelectHazardRef = useRef(onSelectHazard);
   const onOpenHazardDetailRef = useRef(onOpenHazardDetail);
   const onSelectReportRef = useRef(onSelectReport);
+  const onSelectFlightRef = useRef(onSelectFlight);
   const appliedBasemapRef = useRef<BasemapStyleId>(basemap);
   const previousSelectedHazardIdRef = useRef(selectedHazard?.id ?? null);
   const [styleRevision, setStyleRevision] = useState(0);
@@ -302,6 +325,7 @@ export function GeologicalMapCanvas({
   onSelectHazardRef.current = onSelectHazard;
   onOpenHazardDetailRef.current = onOpenHazardDetail;
   onSelectReportRef.current = onSelectReport;
+  onSelectFlightRef.current = onSelectFlight;
 
   const prefersReducedMotion = () =>
     motionPaused ||
@@ -529,6 +553,8 @@ export function GeologicalMapCanvas({
       popupRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      flightMarkersRef.current.forEach((marker) => marker.remove());
+      flightMarkersRef.current.clear();
       map.remove();
       mapRef.current = null;
     };
@@ -1172,6 +1198,462 @@ export function GeologicalMapCanvas({
       });
     }
   }, [activeWmsLayer, styleRevision]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleRevision === 0) return;
+
+    const KM_PER_DEG_LAT = 111.32;
+    const MAX_COAST_SECONDS = 180;
+    const TRAIL_PROJECT_SECONDS = 240; // ~4 min trailing wake when history < 2 polls
+    const FORWARD_PROJECT_SECONDS = 900; // ~15 min projected forward heading
+    const FORWARD_SAMPLE_STEP_SEC = 60;
+
+    // Filter active elevated-status volcanoes (Level II Waspada, III Siaga, IV Awas)
+    const activeVolcanoes = hazards.filter(
+      (h): h is Extract<GeologicalHazard, { kind: "volcano" }> =>
+        h.kind === "volcano" && h.level >= 2
+    );
+
+    const getVolcanoScreenBufferKm = (
+      volc: Extract<GeologicalHazard, { kind: "volcano" }>
+    ): number => {
+      const base = volc.exclusionRadiusKm || 0;
+      if (volc.level === 4) return Math.max(base * 4, 30);
+      if (volc.level === 3) return Math.max(base * 3.5, 25);
+      return Math.max(base * 3, 20);
+    };
+
+    const projectHeadingOffset = (
+      flight: FlightPosition,
+      deltaSeconds: number
+    ): [number, number] => {
+      const speed = flight.groundSpeedMetersPerSecond;
+      const track = flight.trackDegrees;
+      if (
+        flight.onGround === true ||
+        typeof speed !== "number" ||
+        !Number.isFinite(speed) ||
+        speed <= 1 ||
+        typeof track !== "number" ||
+        !Number.isFinite(track)
+      ) {
+        return [flight.longitude, flight.latitude];
+      }
+      const distKm = (speed * deltaSeconds) / 1000;
+      const rad = (track * Math.PI) / 180;
+      const cosLat = Math.max(Math.cos((flight.latitude * Math.PI) / 180), 0.15);
+      const dLat = (distKm * Math.cos(rad)) / KM_PER_DEG_LAT;
+      const dLng = (distKm * Math.sin(rad)) / (KM_PER_DEG_LAT * cosLat);
+      return [flight.longitude + dLng, flight.latitude + dLat];
+    };
+
+    const projectAtOffset = (
+      flight: FlightPosition,
+      deltaSeconds: number
+    ): [number, number] => {
+      if (flight.isStale) {
+        return [flight.longitude, flight.latitude];
+      }
+      return projectHeadingOffset(flight, deltaSeconds);
+    };
+
+    interface FlightVolcanoConflict {
+      volcanoName: string;
+      statusLabel: string;
+      level: 2 | 3 | 4;
+      minDistanceKm: number;
+    }
+
+    const detectForwardConflict = (
+      flight: FlightPosition,
+      elapsedSec: number
+    ): FlightVolcanoConflict | null => {
+      if (
+        flight.onGround === true ||
+        activeVolcanoes.length === 0 ||
+        typeof flight.groundSpeedMetersPerSecond !== "number" ||
+        flight.groundSpeedMetersPerSecond <= 5 ||
+        typeof flight.trackDegrees !== "number"
+      ) {
+        return null;
+      }
+
+      let highest: FlightVolcanoConflict | null = null;
+      for (
+        let dt = 0;
+        dt <= FORWARD_PROJECT_SECONDS;
+        dt += FORWARD_SAMPLE_STEP_SEC
+      ) {
+        const [pLng, pLat] = projectHeadingOffset(
+          flight,
+          (flight.isStale ? 0 : elapsedSec) + dt
+        );
+        for (const volc of activeVolcanoes) {
+          const bufferKm = getVolcanoScreenBufferKm(volc);
+          const distKm = calculateHaversineKm(
+            { latitude: pLat, longitude: pLng },
+            volc.coordinates
+          );
+          if (distKm <= bufferKm) {
+            if (
+              !highest ||
+              volc.level > highest.level ||
+              (volc.level === highest.level && distKm < highest.minDistanceKm)
+            ) {
+              highest = {
+                volcanoName: volc.name,
+                statusLabel: volc.statusLabel,
+                level: volc.level as 2 | 3 | 4,
+                minDistanceKm: Number(distKm.toFixed(1)),
+              };
+            }
+          }
+        }
+      }
+      return highest;
+    };
+
+    const recordedRoutes = flightRoutes ?? EMPTY_FLIGHT_ROUTES;
+    const recordedIcaos = new Set(
+      recordedRoutes.features
+        .map((f) => (f.properties as { icao24?: string } | null)?.icao24)
+        .filter((id): id is string => typeof id === "string")
+    );
+
+    const buildRoutesGeoJson = (nowSec: number): GeoJSON.FeatureCollection => {
+      const features: GeoJSON.Feature[] = recordedRoutes.features.map((f) => ({
+        ...f,
+        properties: {
+          ...(f.properties ?? {}),
+          segmentKind: "recorded",
+          riskLevel: 0,
+        },
+      }));
+
+      for (const flight of flights) {
+        if (
+          flight.onGround === true ||
+          typeof flight.groundSpeedMetersPerSecond !== "number" ||
+          flight.groundSpeedMetersPerSecond <= 5 ||
+          typeof flight.trackDegrees !== "number"
+        ) {
+          continue;
+        }
+        const elapsed = Math.max(
+          0,
+          Math.min(nowSec - flight.positionTime, MAX_COAST_SECONDS)
+        );
+        const lineAnchorOffset = flight.isStale ? 0 : elapsed;
+        const currentCoord = projectAtOffset(flight, elapsed);
+
+        // Trailing wake segment if no recorded >= 2-point history exists yet
+        if (!recordedIcaos.has(flight.icao24)) {
+          const startCoord = projectHeadingOffset(
+            flight,
+            lineAnchorOffset - TRAIL_PROJECT_SECONDS
+          );
+          features.push({
+            type: "Feature",
+            properties: {
+              icao24: flight.icao24,
+              callsign: flight.callsign,
+              segmentKind: "trailing",
+              riskLevel: 0,
+            },
+            geometry: {
+              type: "LineString",
+              coordinates: [startCoord, currentCoord],
+            },
+          });
+        }
+
+        // Projected forward flight path (~15 min ahead) with volcano proximity screening
+        const forwardCoord = projectHeadingOffset(
+          flight,
+          lineAnchorOffset + FORWARD_PROJECT_SECONDS
+        );
+        const conflict = detectForwardConflict(flight, elapsed);
+        features.push({
+          type: "Feature",
+          properties: {
+            icao24: flight.icao24,
+            callsign: flight.callsign,
+            segmentKind: "forward",
+            riskLevel: conflict ? conflict.level : 0,
+            conflictVolcano: conflict?.volcanoName ?? null,
+            conflictStatus: conflict?.statusLabel ?? null,
+          },
+          geometry: {
+            type: "LineString",
+            coordinates: [currentCoord, forwardCoord],
+          },
+        });
+      }
+
+      return { type: "FeatureCollection", features };
+    };
+
+    const initialNowSec = Date.now() / 1000;
+    const routeCollection = buildRoutesGeoJson(initialNowSec);
+    const routeSource = map.getSource(
+      FLIGHT_ROUTES_SOURCE_ID
+    ) as maplibregl.GeoJSONSource | undefined;
+    if (routeSource) {
+      routeSource.setData(routeCollection);
+    } else {
+      map.addSource(FLIGHT_ROUTES_SOURCE_ID, {
+        type: "geojson",
+        data: routeCollection,
+      });
+      const beforeLayer = map.getLayer(HAZARD_CLUSTERS_LAYER_ID)
+        ? HAZARD_CLUSTERS_LAYER_ID
+        : undefined;
+      map.addLayer(
+        {
+          id: FLIGHT_ROUTES_LAYER_ID,
+          type: "line",
+          source: FLIGHT_ROUTES_SOURCE_ID,
+          layout: {
+            visibility: showFlightRoutes ? "visible" : "none",
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": [
+              "match",
+              ["get", "riskLevel"],
+              4,
+              "#EF4444", // Awas: merah
+              3,
+              "#F97316", // Siaga: oranye
+              2,
+              "#EAB308", // Waspada: kuning
+              [
+                "match",
+                ["get", "segmentKind"],
+                "forward",
+                "#14B8A6", // Proyeksi aman: teal
+                "trailing",
+                "#38BDF8", // Estimasi jejak belakang: biru langit
+                "#22D3EE", // Rekaman aktual: cyan
+              ],
+            ],
+            "line-width": [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              4,
+              [
+                "case",
+                ["==", ["get", "icao24"], selectedFlightId ?? ""],
+                4.2,
+                [">=", ["get", "riskLevel"], 2],
+                2.8,
+                1.9,
+              ],
+              10,
+              [
+                "case",
+                ["==", ["get", "icao24"], selectedFlightId ?? ""],
+                5.4,
+                [">=", ["get", "riskLevel"], 2],
+                4.2,
+                3.1,
+              ],
+            ],
+            "line-opacity": [
+              "case",
+              ["==", ["get", "icao24"], selectedFlightId ?? ""],
+              1,
+              [">=", ["get", "riskLevel"], 2],
+              0.92,
+              ["==", ["get", "segmentKind"], "forward"],
+              0.68,
+              0.76,
+            ],
+            "line-dasharray": [3, 2],
+          },
+        },
+        beforeLayer
+      );
+    }
+
+    if (map.getLayer(FLIGHT_ROUTES_LAYER_ID)) {
+      map.setLayoutProperty(
+        FLIGHT_ROUTES_LAYER_ID,
+        "visibility",
+        showFlightRoutes ? "visible" : "none"
+      );
+      map.setPaintProperty(FLIGHT_ROUTES_LAYER_ID, "line-width", [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        4,
+        [
+          "case",
+          ["==", ["get", "icao24"], selectedFlightId ?? ""],
+          4.2,
+          [">=", ["get", "riskLevel"], 2],
+          2.8,
+          1.9,
+        ],
+        10,
+        [
+          "case",
+          ["==", ["get", "icao24"], selectedFlightId ?? ""],
+          5.4,
+          [">=", ["get", "riskLevel"], 2],
+          4.2,
+          3.1,
+        ],
+      ]);
+      map.setPaintProperty(FLIGHT_ROUTES_LAYER_ID, "line-opacity", [
+        "case",
+        ["==", ["get", "icao24"], selectedFlightId ?? ""],
+        1,
+        [">=", ["get", "riskLevel"], 2],
+        0.92,
+        ["==", ["get", "segmentKind"], "forward"],
+        0.68,
+        0.76,
+      ]);
+    }
+
+    const visibleFlights = showFlightMarkers ? flights : [];
+    const activeFlightIds = new Set(visibleFlights.map((flight) => flight.icao24));
+    for (const [icao24, marker] of flightMarkersRef.current) {
+      if (!activeFlightIds.has(icao24)) {
+        marker.remove();
+        flightMarkersRef.current.delete(icao24);
+      }
+    }
+
+    for (const flight of visibleFlights) {
+      const elapsed = Math.max(
+        0,
+        Math.min(initialNowSec - flight.positionTime, MAX_COAST_SECONDS)
+      );
+      const [lng, lat] = projectAtOffset(flight, elapsed);
+
+      let marker = flightMarkersRef.current.get(flight.icao24);
+      if (!marker) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "geocare-flight-marker";
+        button.setAttribute("aria-label", `Detail pesawat ${flight.callsign ?? flight.icao24}`);
+        button.innerHTML =
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5L21 16Z"/></svg>';
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          onSelectFlightRef.current?.(flight.icao24);
+        });
+        marker = new maplibregl.Marker({
+          element: button,
+          anchor: "center",
+        })
+          .setLngLat([lng, lat])
+          .addTo(map);
+        flightMarkersRef.current.set(flight.icao24, marker);
+      }
+
+      const element = marker.getElement();
+      const icon = element.querySelector("svg");
+      const conflict = detectForwardConflict(flight, elapsed);
+      const baseLabel = `${flight.callsign ?? flight.icao24} · ${flight.icao24}`;
+      element.title = conflict
+        ? `⚠️ ${baseLabel} — Proyeksi jalur ~${conflict.minDistanceKm} km dari ${conflict.volcanoName} (${conflict.statusLabel}). Screening ADS-B, bukan peringatan resmi VAAC.`
+        : baseLabel;
+      element.setAttribute(
+        "aria-label",
+        conflict
+          ? `Detail pesawat ${flight.callsign ?? flight.icao24}, proyeksi mendekati ${conflict.volcanoName} ${conflict.statusLabel}`
+          : `Detail pesawat ${flight.callsign ?? flight.icao24}`
+      );
+      if (conflict) {
+        element.style.outline = `2px solid ${
+          conflict.level === 4
+            ? "#EF4444"
+            : conflict.level === 3
+              ? "#F97316"
+              : "#EAB308"
+        }`;
+        element.style.outlineOffset = "2px";
+        element.style.borderRadius = "9999px";
+      } else {
+        element.style.outline = "";
+        element.style.outlineOffset = "";
+      }
+      element.classList.toggle("is-stale", flight.isStale);
+      element.classList.toggle(
+        "is-selected",
+        flight.icao24 === selectedFlightId
+      );
+      if (icon) {
+        icon.style.transform =
+          flight.trackDegrees === null
+            ? ""
+            : `rotate(${flight.trackDegrees}deg)`;
+      }
+      marker.setLngLat([lng, lat]);
+    }
+
+    // Smooth dead-reckoning animation between OpenSky API polls (~10 fps)
+    if (
+      motionPaused ||
+      (!showFlightMarkers && !showFlightRoutes) ||
+      flights.length === 0
+    ) {
+      return;
+    }
+
+    let rafId = 0;
+    let lastUpdateMs = 0;
+    let lastRouteUpdateMs = 0;
+
+    const tick = (nowMs: number) => {
+      if (nowMs - lastUpdateMs >= 100) {
+        lastUpdateMs = nowMs;
+        const nowSec = Date.now() / 1000;
+
+        if (showFlightMarkers) {
+          for (const flight of visibleFlights) {
+            const marker = flightMarkersRef.current.get(flight.icao24);
+            if (!marker) continue;
+            const elapsed = Math.max(
+              0,
+              Math.min(nowSec - flight.positionTime, MAX_COAST_SECONDS)
+            );
+            const [lng, lat] = projectAtOffset(flight, elapsed);
+            marker.setLngLat([lng, lat]);
+          }
+        }
+
+        if (showFlightRoutes && nowMs - lastRouteUpdateMs >= 1000) {
+          lastRouteUpdateMs = nowMs;
+          const src = map.getSource(
+            FLIGHT_ROUTES_SOURCE_ID
+          ) as maplibregl.GeoJSONSource | undefined;
+          src?.setData(buildRoutesGeoJson(nowSec));
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    flights,
+    flightRoutes,
+    hazards,
+    selectedFlightId,
+    showFlightMarkers,
+    showFlightRoutes,
+    motionPaused,
+    styleRevision,
+  ]);
 
   const activeWmsMeta = activeWmsLayer
     ? PVMBG_WMS_LAYERS.find((l) => l.id === activeWmsLayer)

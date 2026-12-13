@@ -89,9 +89,13 @@ function createGeoJsonSectorWedge(
 interface SimulatorMapCanvasProps {
   center: Coordinates;
   subjectName: string;
+  hazardType: "volcano" | "earthquake" | "tsunami" | "landslide";
   exclusionRadiusKm: number;
   analysisRadiusKm: number;
   directionSector: SimulatorDirectionSector;
+  simulationGeoJson?: GeoJSON.FeatureCollection | null;
+  pickPointMode?: boolean;
+  onPickPoint?: (coords: Coordinates) => void;
   basemap: SimulatorBasemap;
   onChangeBasemap?: (basemap: SimulatorBasemap) => void;
   showZones: boolean;
@@ -113,9 +117,13 @@ const STREET_LAYER_ID = "street-layer";
 export function SimulatorMapCanvas({
   center,
   subjectName,
+  hazardType,
   exclusionRadiusKm,
   analysisRadiusKm,
   directionSector,
+  simulationGeoJson = null,
+  pickPointMode = false,
+  onPickPoint,
   basemap,
   onChangeBasemap,
   showZones,
@@ -270,19 +278,88 @@ export function SimulatorMapCanvas({
     }
   }, [basemap, styleRevision]);
 
-  // Fly to new center when analysis runs
+  // Fly to new center when analysis runs or hazard type changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const targetZoom =
-      analysisRadiusKm >= 15 ? 9.6 : analysisRadiusKm >= 8 ? 10.6 : 11.5;
+    let targetZoom = 10.6;
+    if (hazardType === "landslide") {
+      targetZoom = 13.0;
+    } else if (hazardType === "earthquake") {
+      targetZoom = 8.4;
+    } else if (hazardType === "tsunami") {
+      targetZoom = 8.6;
+    } else {
+      targetZoom =
+        analysisRadiusKm >= 15 ? 9.6 : analysisRadiusKm >= 8 ? 10.6 : 11.5;
+    }
     map.flyTo({
       center: [center.longitude, center.latitude],
       zoom: targetZoom,
       speed: 1.3,
       essential: true,
     });
-  }, [center.latitude, center.longitude, analysisRadiusKm]);
+  }, [center.latitude, center.longitude, analysisRadiusKm, hazardType]);
+
+  // Interactive click-to-pick location or click-to-inspect simulated zone/grid cell
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleRevision === 0) return;
+
+    const handleMapClick = (e: maplibregl.MapMouseEvent) => {
+      if (pickPointMode && onPickPoint) {
+        onPickPoint({
+          latitude: Number(e.lngLat.lat.toFixed(5)),
+          longitude: Number(e.lngLat.lng.toFixed(5)),
+        });
+        return;
+      }
+
+      if (!map.getLayer(SIM_ZONE_FILL_ID)) return;
+      const hit = map.queryRenderedFeatures(e.point, {
+        layers: [SIM_ZONE_FILL_ID],
+      });
+      if (!hit || hit.length === 0) return;
+
+      // Pick the innermost / top-most feature
+      const props = hit[hit.length - 1]?.properties as
+        | { title?: string; subtitle?: string; description?: string; label?: string }
+        | undefined;
+      if (!props) return;
+
+      const popupEl = document.createElement("div");
+      popupEl.style.cssText =
+        "background:#0B1120;color:#F8FAFC;padding:10px 12px;border-radius:10px;max-width:250px;font-size:12px;line-height:1.45;border:1px solid #334155;";
+
+      const title = document.createElement("div");
+      title.style.cssText = "font-weight:700;color:#F8FAFC;margin-bottom:2px;";
+      title.textContent = props.title || props.label || "Zona Simulasi";
+      popupEl.appendChild(title);
+
+      if (props.subtitle) {
+        const sub = document.createElement("div");
+        sub.style.cssText = "font-size:11px;color:#5EEAD4;font-weight:600;margin-bottom:4px;";
+        sub.textContent = props.subtitle;
+        popupEl.appendChild(sub);
+      }
+      if (props.description) {
+        const desc = document.createElement("div");
+        desc.style.cssText = "font-size:11px;color:#CBD5E1;";
+        desc.textContent = props.description;
+        popupEl.appendChild(desc);
+      }
+
+      new maplibregl.Popup({ offset: 10, closeButton: true })
+        .setLngLat(e.lngLat)
+        .setDOMContent(popupEl)
+        .addTo(map);
+    };
+
+    map.on("click", handleMapClick);
+    return () => {
+      map.off("click", handleMapClick);
+    };
+  }, [styleRevision, pickPointMode, onPickPoint]);
 
   // Subject marker
   useEffect(() => {
@@ -317,103 +394,112 @@ export function SimulatorMapCanvas({
       .addTo(map);
   }, [center.latitude, center.longitude, subjectName, isVolcano]);
 
-  // Zone layers
+  // Zone layers (volcano OR hybrid earthquake/tsunami/landslide GeoJSON)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || styleRevision === 0) return;
 
-    const features: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
+    let collection: GeoJSON.FeatureCollection;
 
-    // Graduated, translucent hazard shading so topographic contours stay legible
-    if (isVolcano && analysisRadiusKm > exclusionRadiusKm) {
-      const outerBuffer = createGeoJsonCircle(center, analysisRadiusKm);
-      features.push({
-        ...outerBuffer,
-        properties: {
-          color: "#D97706",
-          opacity: 0.09,
-          lineColor: "#92400E",
-          lineWidth: 1.5,
-          lineOpacity: 0.65,
-          label: `Area Penyangga Luar (~${analysisRadiusKm} km)`,
-        },
-      });
+    if (!isVolcano && simulationGeoJson) {
+      collection = simulationGeoJson;
+    } else {
+      const features: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
 
-      const midRadiusKm = Number(
-        (exclusionRadiusKm + (analysisRadiusKm - exclusionRadiusKm) * 0.5).toFixed(2)
-      );
-      if (midRadiusKm > exclusionRadiusKm) {
-        const midBuffer = createGeoJsonCircle(center, midRadiusKm);
+      // Graduated, translucent hazard shading so topographic contours stay legible
+      if (isVolcano && analysisRadiusKm > exclusionRadiusKm) {
+        const outerBuffer = createGeoJsonCircle(center, analysisRadiusKm);
         features.push({
-          ...midBuffer,
+          ...outerBuffer,
           properties: {
-            color: "#EA580C",
-            opacity: 0.13,
-            lineColor: "#9A3412",
-            lineWidth: 1.2,
-            lineOpacity: 0.55,
-            label: `Zona Transisi (~${midRadiusKm} km)`,
+            color: "#D97706",
+            opacity: 0.09,
+            lineColor: "#92400E",
+            lineWidth: 1.5,
+            lineOpacity: 0.65,
+            label: `Area Penyangga Luar (~${analysisRadiusKm} km)`,
+          },
+        });
+
+        const midRadiusKm = Number(
+          (
+            exclusionRadiusKm +
+            (analysisRadiusKm - exclusionRadiusKm) * 0.5
+          ).toFixed(2)
+        );
+        if (midRadiusKm > exclusionRadiusKm) {
+          const midBuffer = createGeoJsonCircle(center, midRadiusKm);
+          features.push({
+            ...midBuffer,
+            properties: {
+              color: "#EA580C",
+              opacity: 0.13,
+              lineColor: "#9A3412",
+              lineWidth: 1.2,
+              lineOpacity: 0.55,
+              label: `Zona Transisi (~${midRadiusKm} km)`,
+            },
+          });
+        }
+      }
+
+      if (isVolcano && exclusionRadiusKm > 0) {
+        const exclCircle = createGeoJsonCircle(center, exclusionRadiusKm);
+        features.push({
+          ...exclCircle,
+          properties: {
+            color: "#DC2626",
+            opacity: 0.2,
+            lineColor: "#991B1B",
+            lineWidth: 2,
+            lineOpacity: 0.85,
+            label: `Radius Larangan Resmi PVMBG (${exclusionRadiusKm} km)`,
+          },
+        });
+
+        const innerCoreKm = Number((exclusionRadiusKm * 0.45).toFixed(2));
+        if (innerCoreKm >= 0.4) {
+          const coreCircle = createGeoJsonCircle(center, innerCoreKm);
+          features.push({
+            ...coreCircle,
+            properties: {
+              color: "#7F1D1D",
+              opacity: 0.26,
+              lineColor: "#7F1D1D",
+              lineWidth: 1.2,
+              lineOpacity: 0.6,
+              label: `Zona Puncak Kawah (~${innerCoreKm} km)`,
+            },
+          });
+        }
+      }
+
+      // Highlight selected compass direction sector wedge (45° arc)
+      if (isVolcano && directionSector !== "ALL" && analysisRadiusKm > 0) {
+        const wedge = createGeoJsonSectorWedge(
+          center,
+          analysisRadiusKm,
+          SECTOR_BEARING_DEG[directionSector],
+          22.5
+        );
+        features.push({
+          ...wedge,
+          properties: {
+            color: "#0D9488",
+            opacity: 0.2,
+            lineColor: "#14B8A6",
+            lineWidth: 2.2,
+            lineOpacity: 0.9,
+            label: `Sektor Arah ${directionSector}`,
           },
         });
       }
+
+      collection = {
+        type: "FeatureCollection",
+        features,
+      };
     }
-
-    if (isVolcano && exclusionRadiusKm > 0) {
-      const exclCircle = createGeoJsonCircle(center, exclusionRadiusKm);
-      features.push({
-        ...exclCircle,
-        properties: {
-          color: "#DC2626",
-          opacity: 0.2,
-          lineColor: "#991B1B",
-          lineWidth: 2,
-          lineOpacity: 0.85,
-          label: `Radius Larangan Resmi PVMBG (${exclusionRadiusKm} km)`,
-        },
-      });
-
-      const innerCoreKm = Number((exclusionRadiusKm * 0.45).toFixed(2));
-      if (innerCoreKm >= 0.4) {
-        const coreCircle = createGeoJsonCircle(center, innerCoreKm);
-        features.push({
-          ...coreCircle,
-          properties: {
-            color: "#7F1D1D",
-            opacity: 0.26,
-            lineColor: "#7F1D1D",
-            lineWidth: 1.2,
-            lineOpacity: 0.6,
-            label: `Zona Puncak Kawah (~${innerCoreKm} km)`,
-          },
-        });
-      }
-    }
-
-    // Highlight selected compass direction sector wedge (45° arc)
-    if (isVolcano && directionSector !== "ALL" && analysisRadiusKm > 0) {
-      const wedge = createGeoJsonSectorWedge(
-        center,
-        analysisRadiusKm,
-        SECTOR_BEARING_DEG[directionSector],
-        22.5
-      );
-      features.push({
-        ...wedge,
-        properties: {
-          color: "#0D9488",
-          opacity: 0.2,
-          lineColor: "#14B8A6",
-          lineWidth: 2.2,
-          lineOpacity: 0.9,
-          label: `Sektor Arah ${directionSector}`,
-        },
-      });
-    }
-
-    const collection: GeoJSON.FeatureCollection = {
-      type: "FeatureCollection",
-      features,
-    };
 
     const visibility = showZones ? "visible" : "none";
     const existing = map.getSource(SIM_ZONE_SOURCE_ID) as
@@ -436,8 +522,8 @@ export function SimulatorMapCanvas({
         source: SIM_ZONE_SOURCE_ID,
         layout: { visibility },
         paint: {
-          "fill-color": ["get", "color"],
-          "fill-opacity": ["get", "opacity"],
+          "fill-color": ["coalesce", ["get", "color"], "#0EA5E9"],
+          "fill-opacity": ["coalesce", ["get", "opacity"], 0.25],
         },
       });
       map.addLayer({
@@ -446,10 +532,9 @@ export function SimulatorMapCanvas({
         source: SIM_ZONE_SOURCE_ID,
         layout: { visibility },
         paint: {
-          "line-color": ["get", "lineColor"],
-          "line-width": ["get", "lineWidth"],
-          "line-opacity": ["get", "lineOpacity"],
-          "line-dasharray": [3, 2],
+          "line-color": ["coalesce", ["get", "lineColor"], "#38BDF8"],
+          "line-width": ["coalesce", ["get", "lineWidth"], 1.5],
+          "line-opacity": ["coalesce", ["get", "lineOpacity"], 0.85],
         },
       });
     }
@@ -460,6 +545,7 @@ export function SimulatorMapCanvas({
     exclusionRadiusKm,
     analysisRadiusKm,
     directionSector,
+    simulationGeoJson,
     showZones,
     isVolcano,
   ]);
@@ -532,9 +618,17 @@ export function SimulatorMapCanvas({
     <div className="relative h-full w-full overflow-hidden rounded-xl border border-slate-800 bg-tactical-canvas">
       <div
         ref={containerRef}
-        className="h-full w-full"
+        className={`h-full w-full ${pickPointMode ? "cursor-crosshair" : ""}`}
         aria-label={`Peta ${basemap === "topo" ? "topografi" : "jalan"} simulasi dampak bencana GEoCARE`}
       />
+      {pickPointMode && (
+        <div
+          role="status"
+          className="pointer-events-none absolute left-1/2 top-12 z-20 -translate-x-1/2 rounded-full border border-emerald-400/80 bg-[#0B1120]/95 px-3.5 py-1 text-[11px] font-semibold text-emerald-300 shadow-lg"
+        >
+          Klik titik mana pun di peta untuk menetapkan lokasi simulasi
+        </div>
+      )}
       <WindFlowOverlay
         map={mapRef.current}
         enabled={showWind && styleRevision > 0}
@@ -595,6 +689,88 @@ export function SimulatorMapCanvas({
       <div className="absolute bottom-3 left-3 z-10 flex flex-col items-start gap-1.5">
         {legendOpen && (
           <div className="w-[260px] max-h-[60vh] overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0B1120]/94 p-3 text-[11px] text-slate-200 shadow-2xl backdrop-blur-sm">
+            {showZones && hazardType === "earthquake" && (
+              <div className="mb-2.5 border-b border-slate-800 pb-2">
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                  Intensitas Guncangan (GMPE / MMI)
+                </p>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#EF4444]/70 border border-[#EF4444]" />
+                    <span>MMI VIII+ (≥ 0.40 g · Merusak)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#F97316]/65 border border-[#F97316]" />
+                    <span>MMI VII (0.22–0.40 g · Sangat Kuat)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#F59E0B]/60 border border-[#F59E0B]" />
+                    <span>MMI VI (0.115–0.22 g · Kuat)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#A855F7]/50 border border-[#A855F7]" />
+                    <span>MMI IV–V (0.045–0.115 g · Sedang)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#8B5CF6]/35 border border-[#8B5CF6]" />
+                    <span>MMI III (0.006–0.045 g · Lemah)</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {showZones && hazardType === "tsunami" && (
+              <div className="mb-2.5 border-b border-slate-800 pb-2">
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Screening Pesisir Tsunami (Tier 1)
+                </p>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#0284C7]/60 border border-[#38BDF8]" />
+                    <span>Pesisir Elevasi Rendah (≤ 15 mdpl)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#10B981]/50 border border-[#34D399]" />
+                    <span>Area Elevasi Tinggi (≥ 25 mdpl)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#0EA5E9]/25 border border-[#38BDF8]" />
+                    <span>Area Screening (Bukan Inundasi)</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {showZones && hazardType === "landslide" && (
+              <div className="mb-2.5 border-b border-slate-800 pb-2">
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Kerawanan Gerakan Tanah (Grid)
+                </p>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#166534]" />
+                    <span>1.00–1.80 · Sangat Rendah</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#84CC16]" />
+                    <span>1.81–2.60 · Rendah</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#EAB308]" />
+                    <span>2.61–3.40 · Sedang</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#F97316]" />
+                    <span>3.41–4.20 · Tinggi</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-3 rounded-sm bg-[#EF4444]" />
+                    <span>4.21–5.00 · Sangat Tinggi</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {showZones && isVolcano && (exclusionRadiusKm > 0 || analysisRadiusKm > 0) && (
               <div className="mb-2.5 border-b border-slate-800 pb-2">
                 <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">

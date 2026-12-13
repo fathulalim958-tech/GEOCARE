@@ -203,3 +203,35 @@
     left: 364px;
   }
 }
+
+.geocare-flight-marker {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid rgba(103, 232, 249, 0.85);
+  border-radius: 9999px;
+  background: rgba(8, 47, 73, 0.94);
+  color: #a5f3fc;
+  box-shadow: 0 2px 12px rgba(8, 47, 73, 0.72);
+  cursor: pointer;
+  z-index: 4;
+}
+
+.geocare-flight-marker svg {
+  width: 19px;
+  height: 19px;
+  fill: currentColor;
+  transition: transform 160ms ease;
+}
+
+.geocare-flight-marker.is-stale {
+  border-color: #fbbf24;
+  color: #fde68a;
+  opacity: 0.72;
+}
+
+.geocare-flight-marker.is-selected {
+  outline: 2px solid #f8fafc;
+  outline-offset: 2px;
+}

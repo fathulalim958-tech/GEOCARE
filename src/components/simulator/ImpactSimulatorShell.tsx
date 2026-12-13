@@ -20,6 +20,18 @@ import {
 } from "lucide-react";
 import { GeocareLogo } from "@/components/brand/GeocareLogo";
 import {
+  HybridParameterPanel,
+  type GeoPreviewData,
+} from "@/components/simulator/HybridParameterPanel";
+import { HybridResultPanel } from "@/components/simulator/HybridResultPanel";
+import type {
+  EarthquakeInput,
+  HybridSimulationResult,
+  LandslideInput,
+  SimulationHistoryRecord,
+  TsunamiInput,
+} from "@/services/simulator/types";
+import {
   SimulatorMapCanvas,
   type SimulatorBasemap,
   type SimulatorDirectionSector,
@@ -193,10 +205,55 @@ export function ImpactSimulatorShell({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResult | null>(null);
 
+  // Hybrid Disaster Simulation Engine state (earthquake / tsunami / landslide)
+  const DEFAULT_SIM_COORDS = { latitude: -7.54, longitude: 110.44 };
+  const [eqInput, setEqInput] = useState<EarthquakeInput>({
+    magnitude: 6.5,
+    depthKm: 20,
+    ...DEFAULT_SIM_COORDS,
+    soilType: "medium",
+  });
+  const [tsuInput, setTsuInput] = useState<TsunamiInput>({
+    magnitude: 7.5,
+    depthKm: 20,
+    latitude: -8.5,
+    longitude: 114.5,
+    deformation: "unknown",
+    initialWaveHeightM: 0,
+  });
+  const [lsInput, setLsInput] = useState<LandslideInput>({
+    ...DEFAULT_SIM_COORDS,
+    rainfallMm24h: 100,
+    slopeDeg: 25,
+    soilType: "clay",
+    landCover: "settlement",
+    drainage: "moderate",
+    disturbance: "none",
+  });
+  const [hybridResult, setHybridResult] =
+    useState<HybridSimulationResult | null>(null);
+  const [pickPointMode, setPickPointMode] = useState(false);
+  const [geoPreview, setGeoPreview] = useState<GeoPreviewData | null>(null);
+  const [geoPreviewLoading, setGeoPreviewLoading] = useState(false);
+  const [geoPreviewNonce, setGeoPreviewNonce] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<SimulationHistoryRecord[]>(
+    []
+  );
+  const [savingHistory, setSavingHistory] = useState(false);
+  const [savedJustNow, setSavedJustNow] = useState(false);
+
+  const hybridCoords =
+    hazardType === "earthquake"
+      ? { latitude: eqInput.latitude, longitude: eqInput.longitude }
+      : hazardType === "tsunami"
+        ? { latitude: tsuInput.latitude, longitude: tsuInput.longitude }
+        : { latitude: lsInput.latitude, longitude: lsInput.longitude };
+
   const [basemap, setBasemap] = useState<SimulatorBasemap>("topo");
   const [showZones, setShowZones] = useState(true);
   const [showFacilities, setShowFacilities] = useState(true);
-  const [showWind, setShowWind] = useState(false);
+  const [showWind, setShowWind] = useState(true);
 
   const [aiLoading, setAiLoading] = useState(false);
   const [aiInsight, setAiInsight] = useState<string | null>(null);
@@ -272,6 +329,8 @@ export function ImpactSimulatorShell({
   const handleHazardTypeChange = (next: HazardType) => {
     setHazardType(next);
     setResult(null);
+    setHybridResult(null);
+    setPickPointMode(false);
     setAiInsight(null);
     setError(null);
     if (next === "volcano") {
@@ -289,7 +348,217 @@ export function ImpactSimulatorShell({
     }
   };
 
+  // Automatic geographic preview (DEM elevation, slope, rainfall, PVMBG KRB)
+  useEffect(() => {
+    if (hazardType === "volcano") return;
+    const { latitude, longitude } = hybridCoords;
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -15 ||
+      latitude > 10 ||
+      longitude < 90 ||
+      longitude > 145
+    ) {
+      setGeoPreview(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setGeoPreviewLoading(true);
+      try {
+        const res = await fetch(
+          `/api/simulator/geo-preview?lat=${latitude}&lng=${longitude}&includeSlope=${hazardType === "landslide"}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new Error("geo-preview failed");
+        setGeoPreview((await res.json()) as GeoPreviewData);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setGeoPreview(null);
+        }
+      } finally {
+        if (!controller.signal.aborted) setGeoPreviewLoading(false);
+      }
+    }, 600);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hazardType, hybridCoords.latitude, hybridCoords.longitude, geoPreviewNonce]);
+
+  const handlePickPoint = (coords: { latitude: number; longitude: number }) => {
+    if (hazardType === "earthquake") {
+      setEqInput((prev) => ({ ...prev, ...coords }));
+    } else if (hazardType === "tsunami") {
+      setTsuInput((prev) => ({ ...prev, ...coords }));
+    } else if (hazardType === "landslide") {
+      setLsInput((prev) => ({ ...prev, ...coords }));
+    }
+    setHybridResult(null);
+    setPickPointMode(false);
+  };
+
+  const handleRunHybridSimulation = async () => {
+    if (hazardType === "volcano") return;
+    setLoading(true);
+    setError(null);
+    setAiInsight(null);
+    setAiBadge(null);
+    setSavedJustNow(false);
+
+    try {
+      const body =
+        hazardType === "earthquake"
+          ? { hazardType, ...eqInput }
+          : hazardType === "tsunami"
+            ? { hazardType, ...tsuInput }
+            : { hazardType, ...lsInput };
+
+      const res = await fetch("/api/simulator/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json()) as HybridSimulationResult & {
+        error?: string;
+        issues?: Record<string, string[]>;
+      };
+      if (!res.ok) {
+        const firstIssue = json.issues
+          ? Object.entries(json.issues)[0]
+          : undefined;
+        throw new Error(
+          firstIssue
+            ? `${json.error} (${firstIssue[0]}: ${firstIssue[1]?.[0]})`
+            : json.error || "Gagal menjalankan simulasi."
+        );
+      }
+      setHybridResult(json);
+
+      let prompt = "";
+      if (json.hazardType === "earthquake") {
+        prompt = `Jelaskan singkat hasil simulasi gempa Mw ${json.inputParameters.magnitude} kedalaman ${json.inputParameters.depthKm} km di ${json.locationName}: PGA episentrum ${json.epicenterPgaG} g, MMI ${json.epicenterMmiRoman}. Berikan kesiapsiagaan; ini skenario, bukan prediksi.`;
+      } else if (json.hazardType === "tsunami") {
+        prompt = `Jelaskan singkat hasil screening tsunami Tier 1 skenario Mw ${json.inputParameters.magnitude} di ${json.locationName}: ${json.potentialLabel}, ${json.coastalExposureCount} titik pesisir rendah. Inundasi numerik belum tersedia. Beri langkah evakuasi.`;
+      } else {
+        prompt = `Jelaskan singkat hasil indeks kerawanan gerakan tanah ${json.overallIndex}/5 (${json.classification}) di ${json.locationName}, hujan ${json.inputParameters.rainfallMm24h} mm/24j, lereng ${json.inputParameters.slopeDeg} derajat. Ini indeks skenario, bukan prediksi. Beri mitigasi.`;
+      }
+
+      setAiLoading(true);
+      fetch("/api/ai/copilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hazardId: null,
+          userCoordinates: json.coordinates,
+          customQuestion: prompt.slice(0, 390),
+          conversationHistory: [],
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (aiJson: {
+            assistantReply?: string;
+            engineBadgeLabel?: string;
+          } | null) => {
+            if (aiJson?.assistantReply) {
+              setAiInsight(aiJson.assistantReply);
+              setAiBadge(aiJson.engineBadgeLabel ?? null);
+            }
+          }
+        )
+        .catch(() => {})
+        .finally(() => setAiLoading(false));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Terjadi kesalahan.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadHistory = async () => {
+    try {
+      const res = await fetch("/api/simulator/history");
+      if (!res.ok) return;
+      const json = (await res.json()) as { items?: SimulationHistoryRecord[] };
+      setHistoryItems(json.items ?? []);
+    } catch {
+      // ignore history load failures
+    }
+  };
+
+  useEffect(() => {
+    void loadHistory();
+  }, []);
+
+  const handleToggleHistory = () => {
+    setHistoryOpen((open) => {
+      if (!open) void loadHistory();
+      return !open;
+    });
+  };
+
+  const handleSaveHistory = async () => {
+    if (!hybridResult) return;
+    setSavingHistory(true);
+    const headline =
+      hybridResult.hazardType === "earthquake"
+        ? `Gempa Mw ${hybridResult.inputParameters.magnitude} · MMI ${hybridResult.epicenterMmiRoman}`
+        : hybridResult.hazardType === "tsunami"
+          ? `Tsunami Mw ${hybridResult.inputParameters.magnitude} · ${hybridResult.potentialLevel}`
+          : `Gerakan Tanah · Indeks ${hybridResult.overallIndex} (${hybridResult.classification})`;
+    try {
+      const res = await fetch("/api/simulator/history", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hazardType: hybridResult.hazardType,
+          locationName: hybridResult.locationName,
+          coordinates: hybridResult.coordinates,
+          modelVersion: hybridResult.modelVersion,
+          summaryHeadline: headline,
+          result: hybridResult,
+        }),
+      });
+      if (res.ok) {
+        setSavedJustNow(true);
+        window.setTimeout(() => setSavedJustNow(false), 2500);
+        await loadHistory();
+      }
+    } finally {
+      setSavingHistory(false);
+    }
+  };
+
+  const handleLoadHistory = (rec: SimulationHistoryRecord) => {
+    const r = rec.result;
+    setHazardType(r.hazardType);
+    setResult(null);
+    setPickPointMode(false);
+    setError(null);
+    setHybridResult(r);
+    if (r.hazardType === "earthquake") setEqInput(r.inputParameters);
+    else if (r.hazardType === "tsunami") setTsuInput(r.inputParameters);
+    else setLsInput(r.inputParameters);
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    try {
+      await fetch(`/api/simulator/history?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      await loadHistory();
+    } catch {
+      // ignore
+    }
+  };
+
   const handleRunAnalysis = async () => {
+    if (hazardType !== "volcano") {
+      await handleRunHybridSimulation();
+      return;
+    }
     if (!selectedId) return;
     if (hazardType === "volcano" && scenario === "custom") {
       if (customRadiusKm < 1 || customRadiusKm > 20) {
@@ -371,6 +640,31 @@ export function ImpactSimulatorShell({
 
   const handleReset = () => {
     setResult(null);
+    setHybridResult(null);
+    setPickPointMode(false);
+    setEqInput({
+      magnitude: 6.5,
+      depthKm: 20,
+      ...DEFAULT_SIM_COORDS,
+      soilType: "medium",
+    });
+    setTsuInput({
+      magnitude: 7.5,
+      depthKm: 20,
+      latitude: -8.5,
+      longitude: 114.5,
+      deformation: "unknown",
+      initialWaveHeightM: 0,
+    });
+    setLsInput({
+      ...DEFAULT_SIM_COORDS,
+      rainfallMm24h: 100,
+      slopeDeg: 25,
+      soilType: "clay",
+      landCover: "settlement",
+      drainage: "moderate",
+      disturbance: "none",
+    });
     setAiInsight(null);
     setAiBadge(null);
     setError(null);
@@ -385,11 +679,14 @@ export function ImpactSimulatorShell({
     setShowWind(false);
   };
 
-  const activeCoords = result?.subject?.coordinates ??
-    selectedOption?.coords ?? {
-      latitude: -7.54,
-      longitude: 110.44,
-    };
+  const activeCoords =
+    hazardType !== "volcano"
+      ? hybridCoords
+      : (result?.subject?.coordinates ??
+        selectedOption?.coords ?? {
+          latitude: -7.54,
+          longitude: 110.44,
+        });
 
   return (
     <div className="flex min-h-[100dvh] flex-col bg-tactical-canvas text-tactical-ink lg:h-[100dvh] lg:overflow-hidden">
@@ -462,7 +759,7 @@ export function ImpactSimulatorShell({
               </select>
             </div>
 
-            <div>
+            <div className={hazardType === "volcano" ? "" : "hidden"}>
               <label
                 htmlFor="sim-location-select"
                 className="block text-xs font-semibold text-tactical-secondary"
@@ -626,35 +923,22 @@ export function ImpactSimulatorShell({
               </>
             )}
 
-            {/* Dynamic Parameters: GEMPA / TSUNAMI / GERAKAN TANAH (honestly disabled) */}
+            {/* Hybrid Parameters: GEMPA / TSUNAMI / GERAKAN TANAH */}
             {hazardType !== "volcano" && (
-              <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-950/20 p-3 text-xs text-amber-100/90">
-                <p className="font-semibold text-amber-200">
-                  Parameter tidak tersedia untuk model ini
-                </p>
-                {hazardType === "earthquake" && (
-                  <ul className="space-y-1 text-[11.5px] text-tactical-secondary">
-                    <li>• Magnitudo skenario (M) — nonaktif</li>
-                    <li>• Kedalaman gempa (km) — nonaktif</li>
-                    <li>• Jenis sumber gempa &amp; kondisi tanah — nonaktif</li>
-                    <li>• Model guncangan (ShakeMap/GMPE) — belum tersedia</li>
-                  </ul>
-                )}
-                {hazardType === "tsunami" && (
-                  <ul className="space-y-1 text-[11.5px] text-tactical-secondary">
-                    <li>• Parameter sumber gempa — nonaktif</li>
-                    <li>• Model inundasi resmi — belum tersedia</li>
-                    <li>• Skenario wilayah pesisir — belum tersedia</li>
-                  </ul>
-                )}
-                {hazardType === "landslide" && (
-                  <ul className="space-y-1 text-[11.5px] text-tactical-secondary">
-                    <li>• Kemiringan lereng (°) &amp; elevasi (mdpl) — nonaktif</li>
-                    <li>• Jenis tanah &amp; penggunaan lahan — nonaktif</li>
-                    <li>• Curah hujan pemicu (mm/jam) — belum tersedia</li>
-                  </ul>
-                )}
-              </div>
+              <HybridParameterPanel
+                hazardType={hazardType}
+                pickPointMode={pickPointMode}
+                onTogglePickPoint={() => setPickPointMode((v) => !v)}
+                geoPreview={geoPreview}
+                geoPreviewLoading={geoPreviewLoading}
+                onRefreshGeoPreview={() => setGeoPreviewNonce((n) => n + 1)}
+                eqInput={eqInput}
+                onChangeEq={setEqInput}
+                tsuInput={tsuInput}
+                onChangeTsu={setTsuInput}
+                lsInput={lsInput}
+                onChangeLs={setLsInput}
+              />
             )}
 
             {/* Pre-run configuration summary */}
@@ -674,12 +958,18 @@ export function ImpactSimulatorShell({
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={loading || !selectedId}
+                disabled={loading || (hazardType === "volcano" && !selectedId)}
                 onClick={() => void handleRunAnalysis()}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-tactical-accent px-3 py-2 text-[13px] font-semibold text-tactical-accentDark hover:bg-emerald-300 disabled:opacity-60"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
-                <span>{loading ? "Menganalisis..." : "Jalankan Analisis"}</span>
+                <span>
+                  {loading
+                    ? "Memproses..."
+                    : hazardType === "volcano"
+                      ? "Jalankan Analisis"
+                      : "Mulai Simulasi"}
+                </span>
               </button>
               <button
                 type="button"
@@ -783,10 +1073,18 @@ export function ImpactSimulatorShell({
           <SimulatorMapCanvas
             center={activeCoords}
             subjectName={
-              result?.subject?.name ??
-              selectedOption?.label ??
-              "Lokasi Simulasi"
+              hazardType !== "volcano"
+                ? (hybridResult?.locationName ?? "Titik Simulasi")
+                : (result?.subject?.name ??
+                  selectedOption?.label ??
+                  "Lokasi Simulasi")
             }
+            hazardType={hazardType}
+            simulationGeoJson={
+              hazardType !== "volcano" ? (hybridResult?.geoJson ?? null) : null
+            }
+            pickPointMode={pickPointMode}
+            onPickPoint={handlePickPoint}
             exclusionRadiusKm={result?.zones?.exclusionRadiusKm ?? 0}
             analysisRadiusKm={result?.zones?.analysisRadiusKm ?? 0}
             directionSector={directionSector}
@@ -803,7 +1101,28 @@ export function ImpactSimulatorShell({
 
         {/* D & E. Panel Hasil Analisis + AI Insight */}
         <section className="flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1">
-          <div className="rounded-xl border border-slate-800 bg-tactical-panel p-4">
+          {hazardType !== "volcano" && (
+            <div className="rounded-xl border border-slate-800 bg-tactical-panel p-4">
+              <HybridResultPanel
+                result={hybridResult}
+                loading={loading}
+                onRerun={() => void handleRunHybridSimulation()}
+                onSaveHistory={() => void handleSaveHistory()}
+                savingHistory={savingHistory}
+                savedJustNow={savedJustNow}
+                historyOpen={historyOpen}
+                onToggleHistory={handleToggleHistory}
+                historyItems={historyItems}
+                onLoadHistory={handleLoadHistory}
+                onDeleteHistory={(id) => void handleDeleteHistory(id)}
+              />
+            </div>
+          )}
+          <div
+            className={`rounded-xl border border-slate-800 bg-tactical-panel p-4 ${
+              hazardType !== "volcano" ? "hidden" : ""
+            }`}
+          >
             <h2 className="text-sm font-bold text-tactical-ink">
               Hasil Analisis Dampak
             </h2>
